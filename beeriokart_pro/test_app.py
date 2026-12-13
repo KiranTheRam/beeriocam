@@ -1084,3 +1084,22 @@ def test_player_track_averages_keep_a_decimal(client):
     add_race(client, sid2, ['Sam', 'Zed'], track='Beta')
     assert 'WORST TRACKS' not in client.get('/players/Zed').get_data(
         as_text=True)
+
+
+# ── Page structure the scripts rely on ────────────────────────
+def test_race_form_and_home_page_markup(client):
+    login(client)
+    sid = make_session(client)
+    page = client.get(f'/sessions/{sid}').get_data(as_text=True)
+    # The race form is the tap-to-order picker, not eight dropdowns.
+    for hook in ('id="orderList"', 'id="orderPool"', 'id="orderAddRow"',
+                 'id="newPlayerInput"', 'id="penaltiesInput"'):
+        assert hook in page
+    assert 'id="place1"' not in page and 'dqCheckboxes' not in page
+
+    home = client.get('/').get_data(as_text=True)
+    assert home.count('openNewGameModal()') == 1        # one way in
+    for kind in ('session', 'rotation', 'tournament'):
+        assert f"startNewGame('{kind}')" in home
+    # Plain sessions are not tournaments: no trophy on their cards.
+    assert '🎮 Night' in home and '🏆 Night' not in home

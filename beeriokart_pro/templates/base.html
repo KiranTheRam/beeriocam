@@ -18,16 +18,16 @@
       </a>
       <div class="nav-actions">
         {% block nav_actions %}{% endblock %}
-        {% block nav_stats %}<a href="{{ url_for('stats') }}" class="btn btn-blue btn-nav">STATS</a>{% endblock %}
+        {% block nav_stats %}<a href="{{ url_for('stats') }}" class="btn btn-blue btn-nav" title="Stats"><span class="nav-ico">📊</span><span class="nav-label">STATS</span></a>{% endblock %}
         {% if is_admin %}
-        <a href="{{ url_for('admin_users') }}" class="btn btn-yellow btn-nav">USERS</a>
-        <button class="btn btn-yellow btn-nav" onclick="openCaptureModal()">SETTINGS</button>
+        <a href="{{ url_for('admin_users') }}" class="btn btn-yellow btn-nav" title="Users"><span class="nav-ico">👥</span><span class="nav-label">USERS</span></a>
+        <button class="btn btn-yellow btn-nav" onclick="openCaptureModal()" title="Settings"><span class="nav-ico">⚙️</span><span class="nav-label">SETTINGS</span></button>
         {% endif %}
         {% if current_user %}
         <a href="{{ url_for('account') }}" class="btn btn-gray btn-nav"
-           title="{{ current_user.email }}">👤 {{ current_user.name|upper }}</a>
+           title="{{ current_user.email }}"><span class="nav-ico">👤</span><span class="nav-label">👤 {{ current_user.name|upper }}</span></a>
         {% endif %}
-        <a href="{{ url_for('logout') }}" class="btn btn-gray btn-nav">LOGOUT</a>
+        <a href="{{ url_for('logout') }}" class="btn btn-gray btn-nav" title="Log out"><span class="nav-ico">🚪</span><span class="nav-label">LOGOUT</span></a>
       </div>
     </div>
   </nav>
