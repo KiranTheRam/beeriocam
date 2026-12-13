@@ -1394,8 +1394,29 @@ img { max-width: 100%; }
   .btn { padding: 10px 12px; }
   .standings-table th, .standings-table td,
   .data-table th, .data-table td { padding: 8px; }
-  .lap-name { width: 76px; min-width: 76px; }
-  .lap-cell { min-width: 46px; }
+  .lap-name { width: 66px; min-width: 66px; }
+  .lap-cell { min-width: 44px; }
+
+  /* A race card on a phone: number, track and finishing order on top,
+     then the lap table across the full card width. Squeezed into the
+     middle column it lost its last lap and the totals off the edge. */
+  .race-row, .pending-race-row { gap: 4px 10px; align-items: start; }
+  .race-row .race-info, .pending-race-row .race-info { display: contents; }
+  .race-row .race-num, .pending-race-row .race-num { grid-column: 1; grid-row: 1 / span 2; }
+  .race-info .track-name { grid-column: 2; grid-row: 1; margin-bottom: 0; }
+  .race-info .race-places { grid-column: 2; grid-row: 2; }
+  .race-info .race-times, .race-info .race-warn { grid-column: 1 / -1; }
+  .race-row .row-actions { grid-column: 3; grid-row: 1 / span 2; }
+  /* Review and Discard side by side under the card, big enough to hit. */
+  .pending-race-row { grid-template-columns: 44px 1fr; }
+  .pending-race-row .pending-actions {
+    grid-column: 1 / -1; flex-direction: row; gap: 10px; margin-top: 8px;
+  }
+  .pending-race-row .pending-actions .btn { flex: 1; }
+
+  /* Columns a phone has no room for. Wide tables still scroll, but
+     the ones that matter now fit. */
+  .hide-sm { display: none !important; }
 }
 
 /* ── Scrollbar ──────────────────────────────────────────── */
