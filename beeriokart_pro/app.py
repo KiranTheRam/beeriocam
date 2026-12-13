@@ -353,8 +353,11 @@ def init_db():
 # Public keys Cloudflare signs Access JWTs with, keyed by kid. Refetched
 # hourly, or early when a token names a key we have not seen (Cloudflare
 # rotates them), but at most once a minute so junk tokens cannot make
-# the app hammer the certs endpoint.
-_access_keys = {'keys': {}, 'fetched': 0.0}
+# the app hammer the certs endpoint. 'tried' is the last attempt, whether
+# or not it worked: when Cloudflare cannot be reached the keys already
+# held keep working, and the app waits a minute before asking again
+# instead of stalling every request on a fetch that will time out.
+_access_keys = {'keys': {}, 'fetched': 0.0, 'tried': 0.0}
 ACCESS_KEYS_TTL = 3600
 ACCESS_KEYS_MIN_REFETCH = 60
 
@@ -373,10 +376,11 @@ def _fetch_access_certs():
 
 def _access_key(kid):
     now = time.time()
-    age = now - _access_keys['fetched']
-    if (age > ACCESS_KEYS_TTL or
-            (kid not in _access_keys['keys'] and
-             age > ACCESS_KEYS_MIN_REFETCH)):
+    stale = now - _access_keys['fetched'] > ACCESS_KEYS_TTL
+    unknown = kid not in _access_keys['keys']
+    if ((stale or unknown) and
+            now - _access_keys.get('tried', 0.0) > ACCESS_KEYS_MIN_REFETCH):
+        _access_keys['tried'] = now      # a failed attempt counts too
         try:
             certs = _fetch_access_certs()
             _access_keys['keys'] = {
@@ -401,6 +405,8 @@ def verify_access_jwt(token):
         return jwt.decode(token, key, algorithms=['RS256'],
                           audience=CF_ACCESS_AUD,
                           issuer=f'https://{CF_ACCESS_TEAM_DOMAIN}',
+                          # A token with no expiry would never lapse.
+                          options={'require': ['exp', 'iat']},
                           leeway=30)
     except jwt.PyJWTError:
         return None

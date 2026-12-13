@@ -129,6 +129,54 @@ def test_login_roles(client):
     assert client.get('/').status_code == 200
 
 
+def test_access_keys_back_off_when_cloudflare_is_unreachable(
+        client, monkeypatch):
+    calls = []
+
+    def unreachable():
+        calls.append(1)
+        raise beerio.requests.ConnectionError('down')
+
+    # Nothing cached yet: one attempt, then quiet for a minute, however
+    # many requests arrive. Nobody is signed in, and nothing stalls.
+    monkeypatch.setattr(beerio, '_fetch_access_certs', unreachable)
+    hdrs = {'Cf-Access-Jwt-Assertion': access_token(ADMIN_EMAIL)}
+    for _ in range(5):
+        assert client.get('/stats', headers=hdrs).status_code == 302
+    assert len(calls) == 1
+
+    # Keys already held keep working after the hourly refresh fails.
+    monkeypatch.setattr(beerio, '_fetch_access_certs',
+                        lambda: {'keys': [_JWK]})
+    beerio._access_keys['tried'] = 0.0
+    assert client.get('/stats', headers=hdrs).status_code == 200
+    monkeypatch.setattr(beerio, '_fetch_access_certs', unreachable)
+    beerio._access_keys['fetched'] = time.time() - 2 * beerio.ACCESS_KEYS_TTL
+    beerio._access_keys['tried'] = 0.0
+    calls.clear()
+    for _ in range(5):
+        assert client.get('/stats', headers=hdrs).status_code == 200
+    assert len(calls) == 1
+
+    # Once the minute is up it asks again.
+    beerio._access_keys['tried'] = time.time() - 61
+    client.get('/stats', headers=hdrs)
+    assert len(calls) == 2
+
+
+def test_access_jwt_without_expiry_is_refused(client):
+    now = int(time.time())
+    forever = jwt.encode({'email': ADMIN_EMAIL, 'aud': [AUD],
+                          'iss': f'https://{TEAM}', 'iat': now,
+                          'sub': ADMIN_EMAIL},
+                         _KEY, algorithm='RS256', headers={'kid': 'test-kid'})
+    assert client.get('/stats', headers={
+        'Cf-Access-Jwt-Assertion': forever}).status_code == 302
+    assert client.get('/stats', headers={
+        'Cf-Access-Jwt-Assertion': access_token(ADMIN_EMAIL)}
+        ).status_code == 200
+
+
 def test_access_jwt_must_verify(client):
     """Only a genuine Access JWT for this application signs anyone in;
     the email header on its own counts for nothing."""
