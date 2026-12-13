@@ -1,5 +1,6 @@
 """Night planner: "how many players, how many Switches" in, a format and
-a schedule out.
+a schedule out. Two kinds of night: a tournament (groups, then a Grand
+Final) and a casual rotation (no bracket, everyone keeps racing).
 
 Pure functions, no Flask and no database, so the rules live in one
 place: the new-tournament modal previews a plan through /api/plan, the
@@ -17,15 +18,29 @@ The rules:
 - Switch count never changes the format, only the schedule: groups
   play one per Switch, in waves. Switches with capture are numbered
   first, so later waves and the final land on them.
+
+A rotation has no format to pick, only rounds to seat:
+
+- Each round fills the Switches with tables of 2 to 4. When there are
+  more players than seats, whoever has waited longest gets in first,
+  so sitting out is shared evenly.
+- Tables are redrawn every round to avoid repeating match-ups, and
+  anyone staying on a Switch keeps their seat (and their controller).
+- The night's table ranks by average points per race or by total
+  points, the admin's choice.
 """
 
-from math import ceil
+import random
+from itertools import combinations, permutations
+from math import ceil, gcd
 
 MAX_PER_SWITCH = 4
 MIN_PLAYERS = 3
 MAX_PLAYERS = 16
 MAX_GROUPS = 4
 MAX_SWITCHES = 4
+MAX_ROSTER = 24          # a rotation's player list, bench included
+RANKINGS = ('average', 'total')
 
 
 class PlanError(ValueError):
@@ -333,3 +348,223 @@ def capture_target(status, groups, final, switch, current=None):
         if heat.get('session_id') == current and _raced(heat):
             return heat
     return left[0] if left else None
+
+
+# ── Rotation nights ───────────────────────────────────────────
+def table_sizes(players, switches):
+    """([table sizes], how many sit out) for one rotation round: the
+    fewest balanced tables that seat everyone who fits. 10 players on
+    2 Switches -> ([4, 4], 2); 6 on 2 -> ([3, 3], 0)."""
+    seats = min(players, MAX_PER_SWITCH * switches)
+    if seats < 2:
+        raise PlanError('A round needs at least 2 players')
+    count = min(switches, ceil(seats / MAX_PER_SWITCH))
+    base, extra = divmod(seats, count)
+    return ([base + (1 if i < extra else 0) for i in range(count)],
+            players - seats)
+
+
+def plan_round(players, switches, history=(), seed=0):
+    """Seat one rotation round.
+
+    `players` are the active names in roster order; `history` is the
+    rounds played so far, oldest first, each a list of tables
+    {switch, players} (seat order). Returns {tables: [{switch,
+    players}], bench: [names]}. The same inputs and seed always give
+    the same round, so the page can show a round before it starts.
+    """
+    players = list(players)
+    sizes, benched = table_sizes(len(players), switches)
+
+    last, games, pairs = {}, {}, {}
+    for index, tables in enumerate(history):
+        for table in tables:
+            names = table.get('players') or []
+            for name in names:
+                last[name] = index
+                games[name] = games.get(name, 0) + 1
+            for a, b in combinations(names, 2):
+                key = frozenset((a, b))
+                pairs[key] = pairs.get(key, 0) + 1
+
+    # Longest wait first; among equals, whoever has raced least.
+    order = {name: i for i, name in enumerate(players)}
+    queue = sorted(players, key=lambda n: (last.get(n, -1),
+                                           games.get(n, 0), order[n]))
+    seated = queue[:len(players) - benched]
+    bench = sorted(queue[len(seated):], key=order.get)
+
+    # Split the seated players into tables that repeat as few past
+    # match-ups as possible. A seeded shuffle search: small enough to
+    # run on every page load, good enough for a living room.
+    rng = random.Random(seed)
+    best_cost, best = None, None
+    for _ in range(300 if len(sizes) > 1 else 1):
+        pool = seated[:]
+        rng.shuffle(pool)
+        tables, at = [], 0
+        for size in sizes:
+            tables.append(pool[at:at + size])
+            at += size
+        cost = sum(pairs.get(frozenset(pair), 0) ** 2
+                   for table in tables for pair in combinations(table, 2))
+        if best_cost is None or cost < best_cost:
+            best_cost, best = cost, tables
+        if cost == 0:
+            break
+
+    # Which table goes on which Switch: bigger tables on the lower
+    # (capture) Switches, and otherwise move as few people as possible.
+    previous = {}
+    if history:
+        for table in history[-1]:
+            for seat, name in enumerate(table.get('players') or []):
+                previous[name] = (table.get('switch'), seat)
+
+    def staying(arrangement):
+        return sum(1 for switch, table in enumerate(arrangement, 1)
+                   for name in table if previous.get(name, (0,))[0] == switch)
+
+    arrangements = [list(a) for a in permutations(best)
+                    if [len(t) for t in a] == sizes]
+    best = max(arrangements, key=staying)
+
+    out = []
+    for switch, table in enumerate(best, 1):
+        # Anyone staying on this Switch keeps their seat, so their
+        # controller (and their colour) stays with them.
+        seats = [None] * len(table)
+        movers = []
+        for name in table:
+            was_switch, was_seat = previous.get(name, (0, 0))
+            if (was_switch == switch and was_seat < len(seats)
+                    and seats[was_seat] is None):
+                seats[was_seat] = name
+            else:
+                movers.append(name)
+        for i, name in enumerate(seats):
+            if name is None:
+                seats[i] = movers.pop(0)
+        out.append({'switch': switch, 'players': seats})
+    return {'tables': out, 'bench': bench}
+
+
+def plan_rotation(players, switches=1, capture=0, races_per_round=2,
+                  ranking='average'):
+    """The plan for a casual night, as a JSON-ready dict with the same
+    plain-language `steps` a tournament plan has."""
+    if not 2 <= players <= MAX_ROSTER:
+        raise PlanError(f'A casual night needs 2-{MAX_ROSTER} players')
+    if not 1 <= switches <= MAX_SWITCHES:
+        raise PlanError(f'Switches must be 1-{MAX_SWITCHES}')
+    if not 0 <= capture <= switches:
+        raise PlanError('Capture cannot exceed the number of Switches')
+    if not 1 <= races_per_round <= 6:
+        raise PlanError('Races per round must be 1-6')
+    if ranking not in RANKINGS:
+        raise PlanError('Ranking must be average or total')
+
+    sizes, benched = table_sizes(players, switches)
+    used = len(sizes)
+    mixed = ' and '.join(str(n) for n in sorted(set(sizes), reverse=True))
+    shape = f'of {sizes[0]}' if len(set(sizes)) == 1 else f'of {mixed}'
+    where = ('one table' if used == 1
+             else f'{used} tables {shape}, one per Switch')
+    if benched:
+        consoles = '1 Switch' if used == 1 else f'{used} Switches'
+        steps = [f'{players} players, {consoles}: '
+                 f'{players - benched} race each round ({where}) and '
+                 f'{benched} {"sits" if benched == 1 else "sit"} out.']
+        every = gcd(benched, players)
+        steps.append('Whoever has waited longest gets in first: everyone '
+                     f'sits out {_plural(benched // every, "round")} in '
+                     f'every {players // every}.')
+    else:
+        steps = [f'{players} players: everyone races every round '
+                 f'({where}).']
+    reshuffle = ('Tables are redrawn every round so you race different '
+                 'people. ' if used > 1 or benched else '')
+    steps.append(f'{reshuffle}{_plural(races_per_round, "race")} per round, '
+                 'then start the next one. Players can join or take a '
+                 'break between rounds.')
+    if switches > used:
+        steps.append(f'Only {used} of your {switches} Switches '
+                     f'{"is" if used == 1 else "are"} needed.')
+    steps.append(_capture_step(used, capture))
+    if ranking == 'average':
+        steps.append('Ranked by average points per race, so sitting out '
+                     'a round costs nothing.')
+    else:
+        steps.append('Ranked by total points.')
+    return {
+        'kind': 'rotation', 'players': players, 'switches': switches,
+        'switches_used': used, 'capture': capture,
+        'races_per_round': races_per_round, 'ranking': ranking,
+        'table_sizes': sizes, 'bench': benched, 'steps': steps,
+        'races_per_cycle': used * races_per_round,
+    }
+
+
+def rank_night(rows, ranking='average'):
+    """A night's leaderboard from standings rows ({player, points,
+    wins, races, ...}). Adds avg_points and rank, and sorts by the
+    chosen ranking: average points per race, or total points.
+
+    Under average ranking one lucky race would top the table, so a
+    player with fewer than half the races of the busiest player is
+    listed below the rest and flagged provisional until they catch up.
+    """
+    most = max((r.get('races', 0) for r in rows), default=0)
+    out = []
+    for row in rows:
+        races = row.get('races', 0)
+        entry = dict(row)
+        entry['avg_points'] = (round(row.get('points', 0) / races, 2)
+                               if races else 0.0)
+        entry['provisional'] = bool(ranking == 'average' and races * 2 < most)
+        out.append(entry)
+    if ranking == 'average':
+        out.sort(key=lambda r: (r['provisional'], -r['avg_points'],
+                                -r.get('wins', 0), -r.get('points', 0)))
+    else:
+        out.sort(key=lambda r: (-r.get('points', 0), -r.get('wins', 0),
+                                -r['avg_points']))
+    for rank, entry in enumerate(out, 1):
+        entry['rank'] = rank
+    return out
+
+
+def rotation_capture_target(tables, switch):
+    """The table a watcher on `switch` should capture this round, or
+    None once it has run all its races (waiting for the next round)."""
+    for table in tables:
+        if (table.get('switch') or 1) == switch and not _full(table):
+            return table
+    return None
+
+
+def build_rotation_sheet(status, round_num, tables, bench, upcoming=None,
+                         winner=''):
+    """One line saying where a casual night stands and what to do:
+    {action, headline}; action is play / review / next / done."""
+    if status == 'complete':
+        return {'action': 'done',
+                'headline': (f'{winner} won the night.' if winner
+                             else 'The night is over.')}
+    stuck = [t for t in tables
+             if not t.get('done') and t.get('pending_count') and _full(t)]
+    if stuck:
+        where = _join(f'Switch {t.get("switch")}' for t in stuck)
+        return {'action': 'review',
+                'headline': f'Review the captured races on {where} to '
+                            f'finish round {round_num}.'}
+    if tables and all(t.get('done') for t in tables):
+        headline = f'Round {round_num} is done. Start round {round_num + 1}.'
+        sitting = (upcoming or {}).get('bench') or []
+        if sitting:
+            headline += f' Sitting out next: {_join(sitting)}.'
+        return {'action': 'next', 'headline': headline}
+    headline = f'Round {round_num} is on.'
+    if bench:
+        headline += f' Sitting out: {_join(bench)}.'
+    return {'action': 'play', 'headline': headline}

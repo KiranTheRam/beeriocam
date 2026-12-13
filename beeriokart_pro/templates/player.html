@@ -261,9 +261,9 @@
       {% for sh in session_history %}
       <tr>
         <td class="player-name">
-          {% if user_role == 'admin' %}
-            <a href="{{ url_for('session_detail', session_id=sh.session_id) }}"
-               style="color:var(--yellow); text-decoration:none;">{{ sh.name }}</a>
+          {% if sh.night or user_role == 'admin' %}
+            <a href="{{ sh.url }}"
+               style="color:var(--yellow); text-decoration:none;">{{ '🍻 ' if sh.night }}{{ sh.name }}</a>
           {% else %}
             {{ sh.name }}
           {% endif %}

@@ -536,3 +536,257 @@ def test_capture_targets_and_follow_heartbeat(client):
                                        'target': None}
     assert client.get('/api/capture/targets',
                       headers=hdrs).get_json() == {'tournaments': []}
+
+
+# ── Casual rotation nights ────────────────────────────────────
+def make_night(c, players=10, **extra):
+    body = {'name': 'Game Night', 'switches': 2, 'capture_switches': 1,
+            'races_per_round': 2,
+            'players': (players if isinstance(players, list) else
+                        [{'name': f'P{i + 1}'} for i in range(players)])}
+    body.update(extra)
+    return c.post('/nights', json=body)
+
+
+def ndata(c, nid):
+    return c.get(f'/nights/{nid}/data').get_json()
+
+
+def finish_round(c, night):
+    """Run every race of the current round, tables in seat order."""
+    for table in night['tables']:
+        for _ in range(night['races_per_round'] - table['race_count']):
+            add_race(c, table['session_id'], table['players'])
+
+
+def test_night_validation(client):
+    login(client)
+    assert make_night(client, name='').status_code == 400
+    assert make_night(client, players=1).status_code == 400
+    assert make_night(client, players=25).status_code == 400
+    assert make_night(client, races_per_round=0).status_code == 400
+    assert make_night(client, ranking='vibes').status_code == 400
+    assert make_night(client, switches=2, capture_switches=3).status_code == 400
+    assert make_night(client, players=[{'name': 'Ann'}, {'name': 'ann'}]
+                      ).status_code == 400
+    login(client, 'stats')
+    assert make_night(client).status_code in (302, 403)
+
+
+def test_night_rounds_rotate_fairly(client):
+    login(client)
+    nid = make_night(client).get_json()['id']
+    o = ndata(client, nid)
+    assert (o['round'], o['status'], o['action']) == (1, 'playing', 'play')
+    assert [len(t['players']) for t in o['tables']] == [4, 4]
+    assert [t['switch'] for t in o['tables']] == [1, 2]
+    assert [t['capture'] for t in o['tables']] == [True, False]
+    assert len(o['bench']) == 2 and o['headline'].startswith('Round 1 is on')
+    # The preview is the round that will actually start.
+    assert set(o['bench']) <= {p for t in o['upcoming']['tables']
+                               for p in t['players']}
+
+    benched = {p['name']: 0 for p in o['roster']}
+    for _ in range(5):
+        o = ndata(client, nid)
+        for name in o['bench']:
+            benched[name] += 1
+        finish_round(client, o)
+        o = ndata(client, nid)
+        assert o['action'] == 'next'
+        preview = o['upcoming']
+        r = client.post(f'/nights/{nid}/rounds').get_json()
+        assert r['round'] == preview['round']
+        assert r['tables'] == preview['tables'] and r['bench'] == preview['bench']
+    assert set(benched.values()) == {1}               # 10 players, 5 rounds
+    o = ndata(client, nid)
+    assert o['round'] == 6 and o['total_races'] == 20
+    assert len(o['history']) == 6
+
+    # The index shows the night, not its 12 table sessions.
+    page = client.get('/').get_data(as_text=True)
+    assert 'Game Night' in page and 'Round 3 - Switch 1' not in page
+    # ...and a round table's page points back at the night.
+    sid = o['tables'][0]['session_id']
+    page = client.get(f'/sessions/{sid}').get_data(as_text=True)
+    assert f'/nights/{nid}' in page and 'ROUND 6' in page
+    assert client.patch(f'/sessions/{sid}',
+                        json={'add_player': 'Zed'}).status_code == 400
+
+
+def test_night_ranking_switches_between_average_and_total(client):
+    login(client)
+    nid = make_night(client, players=5, switches=1).get_json()['id']
+    o = ndata(client, nid)
+    table = o['tables'][0]
+    sitter = o['bench'][0]
+    add_race(client, table['session_id'], table['players'])
+    add_race(client, table['session_id'], table['players'])
+    assert client.post(f'/nights/{nid}/rounds').get_json()['success']
+    o = ndata(client, nid)
+    table = o['tables'][0]
+    assert sitter in table['players']                 # waited longest
+    # The player who sat out round 1 wins both races of round 2.
+    order = [sitter] + [p for p in table['players'] if p != sitter]
+    add_race(client, table['session_id'], order)
+    add_race(client, table['session_id'], order)
+
+    o = ndata(client, nid)
+    assert o['ranking'] == 'average'
+    board = {r['player']: r for r in o['leaderboard']}
+    assert board[sitter]['avg_points'] == 15.0 and board[sitter]['races'] == 2
+    assert o['leaderboard'][0]['player'] == sitter    # 15.0 per race
+
+    assert client.patch(f'/nights/{nid}', json={'ranking': 'nope'}
+                        ).status_code == 400
+    assert client.patch(f'/nights/{nid}', json={'ranking': 'total'}
+                        ).get_json()['success']
+    o = ndata(client, nid)
+    leader = o['leaderboard'][0]
+    assert o['ranking'] == 'total' and leader['player'] != sitter
+    assert leader['points'] > board[sitter]['points'] and leader['races'] == 4
+
+    # Ending records the leader under the ranking in force.
+    r = client.post(f'/nights/{nid}/end').get_json()
+    assert r['winner'] == leader['player']
+    o = ndata(client, nid)
+    assert (o['status'], o['action']) == ('complete', 'done')
+    assert client.post(f'/nights/{nid}/rounds').status_code == 400
+    assert client.post(f'/nights/{nid}/end').status_code == 400
+    # A night's winner is not a tournament title.
+    page = client.get('/stats').get_data(as_text=True)
+    assert 'Game Night' in page
+    assert client.get(f"/players/{leader['player']}").get_data(
+        as_text=True).count('TOURNAMENT TITLES') == 0
+    assert client.post(f'/nights/{nid}/resume').get_json()['success']
+    assert ndata(client, nid)['status'] == 'playing'
+
+
+def test_night_roster_changes_apply_next_round(client):
+    login(client)
+    nid = make_night(client, players=4, switches=1).get_json()['id']
+    url = f'/nights/{nid}/roster'
+    assert client.post(url, json={'add': 'p1'}).status_code == 400   # dup
+    assert client.post(url, json={'add': ''}).status_code == 400
+    assert client.post(url, json={'name': 'Nobody', 'active': False}
+                       ).status_code == 400
+    assert client.post(url, json={'add': 'Late'}).get_json()['success']
+    o = ndata(client, nid)
+    assert o['bench'] == ['Late']                     # this round is seated
+    assert 'Late' in o['upcoming']['tables'][0]['players']
+
+    # P2 takes a break: out of the next round, still on the leaderboard.
+    assert client.post(url, json={'name': 'P2', 'active': False}
+                       ).get_json()['success']
+    finish_round(client, o)
+    r = client.post(f'/nights/{nid}/rounds').get_json()
+    assert sorted(r['tables'][0]['players']) == ['Late', 'P1', 'P3', 'P4']
+    o = ndata(client, nid)
+    row = next(p for p in o['roster'] if p['name'] == 'P2')
+    assert (row['active'], row['playing'], row['rounds']) == (False, False, 1)
+    assert any(r['player'] == 'P2' and r['races'] == 2
+               for r in o['leaderboard'])
+
+    # A typo fix carries through seats and recorded races.
+    assert client.post(url, json={'rename': {'from': 'P1', 'to': 'P3'}}
+                       ).status_code == 400
+    assert client.post(url, json={'rename': {'from': 'P1', 'to': 'Uno'}}
+                       ).get_json()['success']
+    o = ndata(client, nid)
+    assert 'Uno' in o['tables'][0]['players'] and 'P1' not in o['all_players']
+    assert any(r['player'] == 'Uno' and r['races'] == 2
+               for r in o['leaderboard'])
+
+    # Undo: only the latest round, only while it is empty.
+    assert o['can_undo'] is True
+    assert client.delete(f'/nights/{nid}/rounds/latest').get_json()['round'] == 1
+    assert client.delete(f'/nights/{nid}/rounds/latest').status_code == 400
+    assert ndata(client, nid)['round'] == 1
+
+    # Not enough players left to race.
+    for name in ('Uno', 'P3', 'P4', 'Late'):
+        client.post(url, json={'name': name, 'active': False})
+    assert client.post(f'/nights/{nid}/rounds').status_code == 400
+    assert 'error' in ndata(client, nid)['upcoming']
+
+
+def test_night_edit_and_tournament_routes_stay_apart(client):
+    login(client)
+    nid = make_night(client, players=6).get_json()['id']
+    assert client.patch(f'/nights/{nid}', json={
+        'name': 'Friday', 'races_per_round': 3, 'switches': 3,
+        'capture_switches': 2}).get_json()['success']
+    o = ndata(client, nid)
+    assert (o['name'], o['races_per_round'], o['switches']) == ('Friday', 3, 3)
+    sid = o['tables'][0]['session_id']
+    assert 'Friday - Round 1 - Switch 1' in client.get(
+        f'/sessions/{sid}').get_data(as_text=True)
+
+    # Tournament pages and actions do not apply to a night.
+    assert client.get(f'/tournaments/{nid}').status_code == 302
+    assert client.get(f'/tournaments/{nid}/data').status_code == 404
+    assert client.get(f'/tournaments/{nid}/state').status_code == 404
+    assert client.patch(f'/tournaments/{nid}', json={'name': 'X'}
+                        ).status_code == 404
+    assert client.post(f'/tournaments/{nid}/advance',
+                       json={'players': ['P1', 'P2']}).status_code == 400
+    assert client.post(f'/tournaments/{nid}/heats/{sid}/switch',
+                       json={'switch': 2}).status_code == 404
+    client.post(f'/nights/{nid}/end')
+    assert client.post(f'/tournaments/{nid}/uncrown', json={}
+                       ).status_code == 404
+    # ...and night routes do not apply to a tournament.
+    tid = make_tournament(client).get_json()['id']
+    assert client.get(f'/nights/{tid}/data').status_code == 404
+    assert client.post(f'/nights/{tid}/rounds').status_code == 404
+
+    # Viewers can watch a night but not run it.
+    login(client, 'stats')
+    assert client.get(f'/nights/{nid}').status_code == 200
+    assert ndata(client, nid)['leaderboard']
+    assert client.get(f'/nights/{nid}/state').get_json()['status'] == 'complete'
+    assert client.post(f'/nights/{nid}/resume').status_code in (302, 403)
+
+    # Deleting a night takes its tables with it.
+    login(client)
+    assert client.delete(f'/tournaments/{nid}').get_json()['success']
+    assert client.get(f'/sessions/{sid}/data').status_code == 404
+
+
+def test_watcher_follows_a_night(client):
+    hdrs = {'X-Capture-Token': 'testtoken'}
+    login(client)
+    nid = make_night(client, players=10).get_json()['id']
+    o = ndata(client, nid)
+    one = o['tables'][0]
+
+    t = client.get('/api/capture/targets', headers=hdrs).get_json()['tournaments'][0]
+    assert (t['id'], t['status']) == (nid, 'playing')
+    target = t['switches'][0]['target']
+    assert target['id'] == one['session_id'] and target['title'] == 'ROUND 1'
+    assert target['players'] == one['players']
+    # Round tables stay out of the plain session picker.
+    assert client.get('/api/capture/sessions',
+                      headers=hdrs).get_json()['sessions'] == []
+
+    def beat(switch=1, session_id=None):
+        return client.post('/api/capture/heartbeat', headers=hdrs, json={
+            'tournament_id': nid, 'switch': switch,
+            'session_id': session_id}).get_json()
+
+    assert beat()['target']['id'] == one['session_id']
+    capture_post(client, one['session_id'], one['players'])
+    capture_post(client, one['session_id'], one['players'])
+    # Both races are in (unreviewed): wait for the next round.
+    assert beat(session_id=one['session_id'])['target'] is None
+    assert ndata(client, nid)['action'] == 'review'
+
+    nxt = client.post(f'/nights/{nid}/rounds').get_json()
+    reply = beat(session_id=one['session_id'])
+    assert reply['target']['title'] == 'ROUND 2'
+    assert reply['target']['players'] == nxt['tables'][0]['players']
+
+    client.post(f'/nights/{nid}/end')
+    assert beat()['target'] is None
+    assert client.get('/api/capture/targets',
+                      headers=hdrs).get_json() == {'tournaments': []}

@@ -1626,6 +1626,56 @@ img { max-width: 100%; }
 }
 a.pending-chip { text-decoration: none; }
 
+/* ── Segmented choice (kind of night, ranking) ──────────── */
+.seg { display: inline-flex; border: var(--bd-thin); border-radius: var(--rad-btn); overflow: hidden; box-shadow: var(--sh-btn); }
+.seg button {
+  font-family: var(--display-font); font-size: 8px; letter-spacing: 1px; line-height: 1.6;
+  background: var(--nav-bg); color: var(--mut); border: none; padding: 9px 12px; cursor: pointer;
+}
+.seg button + button { border-left: var(--bd-thin); }
+.seg button:hover { color: var(--ink); }
+.seg button.active { background: var(--yellow); color: var(--yellow-ink); }
+#nightModeSeg { display: flex; }
+#nightModeSeg button { flex: 1; padding: 11px 8px; }
+body.role-viewer .seg button { cursor: default; }
+
+/* ── Casual night page ──────────────────────────────────── */
+.night-cols { grid-template-columns: 1.15fr 1fr; }
+@media (max-width: 880px) { .night-cols { grid-template-columns: 1fr; } }
+.rank-by { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; }
+.rank-by-label { font-family: var(--display-font); font-size: 8px; color: var(--mut); letter-spacing: 1px; }
+.standings-table .num { text-align: center; }
+.night-board th.sorted::after { content: " ▼"; }
+.night-board tr.unraced td { color: var(--mut); }
+.board-link { color: inherit; text-decoration: none; }
+.board-link:hover { text-decoration: underline; }
+.few-chip { font-size: 10px; padding: 1px 8px; margin-left: 4px; }
+.rs-card.bench .rs-card-head { color: var(--mut); }
+.rs-card.bench .rs-player { font-weight: 700; }
+
+.roster-row {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 8px 12px; border-bottom: 1px solid var(--line);
+}
+.roster-row .player-name { flex: 1; min-width: 90px; }
+.roster-row.away .player-name { color: var(--mut); text-decoration: line-through; }
+.roster-rounds { font-size: var(--fs-meta); color: var(--mut); white-space: nowrap; }
+.roster-actions { display: inline-flex; gap: 6px; }
+.state-playing { color: var(--green-ink); border-color: rgba(23, 201, 100, .5); }
+.state-waiting { color: var(--yellow); border-color: rgba(255, 208, 37, .5); }
+.roster-add { display: flex; gap: 8px; align-items: center; padding: 10px 12px; }
+.roster-add .form-control { flex: 1; }
+
+.round-row { display: flex; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--line); align-items: flex-start; }
+.round-row:last-child { border-bottom: none; }
+.round-num { font-family: var(--display-font); font-size: 9px; color: var(--yellow); line-height: 1.9; min-width: 30px; }
+.round-tables { display: flex; flex-direction: column; gap: 4px; flex: 1; }
+.round-table { color: var(--ink); text-decoration: none; font-size: 13.5px; }
+.round-table:hover { color: var(--yellow); }
+.round-switch { font-family: var(--display-font); font-size: 7px; color: var(--mut); letter-spacing: 1px; margin-right: 8px; }
+body.role-viewer .round-table { pointer-events: none; }
+:fullscreen .roster-add, :fullscreen #nightHistory, :fullscreen .rank-by { display: none; }
+
 /* ── Big-screen (fullscreen spectator) mode ─────────────── */
 :fullscreen .navbar, :fullscreen .admin-only { display: none !important; }
 :fullscreen .group-foot { display: none; }

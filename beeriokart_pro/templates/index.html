@@ -16,13 +16,66 @@
   <button class="btn btn-yellow" onclick="openNewSessionModal()">
     🎮 START NEW SESSION
   </button>
-  <button class="btn btn-green" onclick="openNewTournamentModal()">
+  <button class="btn btn-green" onclick="openNewTournamentModal('tournament')">
     🏆 NEW TOURNAMENT
+  </button>
+  <button class="btn btn-green" onclick="openNewTournamentModal('rotation')">
+    🍻 CASUAL NIGHT
   </button>
   <a href="{{ url_for('export_all_csv') }}" class="btn btn-blue">
     📥 EXPORT ALL DATA
   </a>
 </div>
+
+{% if nights %}
+<h2 class="section-title">🍻 CASUAL NIGHTS</h2>
+{% for n in nights %}
+<div class="session-card tournament-card"
+     data-tournament-id="{{ n.id }}"
+     data-session-name="{{ n.name | lower }}"
+     data-players="{{ n.all_players | join(' ') | lower }}">
+  <div class="session-card-header">
+    <div>
+      <div class="session-name">🍻 {{ n.name }}</div>
+      <div class="session-meta">
+        {{ n.created_at[:10] }} &nbsp;·&nbsp; {{ n.all_players|length }} players
+        · round {{ n.round }} · {{ n.total_races }} race{{ 's' if n.total_races != 1 else '' }}
+        · ranked by {{ 'average' if n.ranking == 'average' else 'total' }} points
+      </div>
+    </div>
+    <div class="session-card-actions">
+      {% if n.watcher %}<span class="watcher-badge">CAPTURE LIVE</span>{% endif %}
+      {% if n.status == 'complete' %}
+        <span class="chip" style="color:var(--green-ink); border-color:rgba(23,201,100,.5);">{% if n.winner %}🏁 {{ n.winner|upper }}{% else %}ENDED{% endif %}</span>
+      {% else %}
+        <span class="chip" style="color:var(--yellow); border-color:rgba(255,208,37,.5);">ROUND {{ n.round }}</span>
+      {% endif %}
+      <a href="{{ url_for('night_detail', night_id=n.id) }}" class="btn btn-green btn-nav">
+        VIEW →
+      </a>
+      <button class="btn btn-yellow btn-icon"
+              onclick="openRenameModal({{ n.id }}, '{{ n.name | replace("\\", "\\\\") | replace("'", "\\'") }}', 'night')"
+              title="Rename night">
+        ✏️
+      </button>
+      <button class="btn btn-red btn-icon"
+              onclick="confirmDeleteTournament({{ n.id }}, '{{ n.name | replace("\\", "\\\\") | replace("'", "\\'") }}', 'night')"
+              title="Delete night">
+        🗑️
+      </button>
+    </div>
+  </div>
+  <div class="session-card-body" style="color:var(--mut); font-size:13.5px;">
+    {% set top = n.leaderboard | selectattr('races') | list %}
+    {% if top %}
+      {% for r in top[:3] %}{{ ['🥇','🥈','🥉'][loop.index0] }} {{ r.player }} · {% if n.ranking == 'average' %}{{ '%.1f' | format(r.avg_points) }} avg{% else %}{{ r.points }} pts{% endif %}{% if not loop.last %} &nbsp;·&nbsp; {% endif %}{% endfor %}
+    {% else %}
+      No races yet.
+    {% endif %}
+  </div>
+</div>
+{% endfor %}
+{% endif %}
 
 {% if tournaments %}
 <h2 class="section-title">🏆 TOURNAMENTS</h2>
@@ -161,27 +214,47 @@
 <div class="modal-overlay" id="newTournamentModal">
   <div class="modal-box" style="max-width:560px;">
     <div class="modal-header">
-      <span>🏆 NEW TOURNAMENT</span>
+      <span id="nightModalTitle">🏆 NEW TOURNAMENT</span>
       <button class="modal-close" onclick="closeNewTournamentModal()">✕</button>
     </div>
     <div class="modal-body">
 
+      <!-- What kind of night: a bracket, or everyone just keeps racing -->
       <div class="form-group">
-        <label class="form-label">TOURNAMENT NAME</label>
+        <div class="seg" id="nightModeSeg">
+          <button type="button" data-mode="tournament"
+                  onclick="setTournamentMode('tournament')">🏆 TOURNAMENT</button>
+          <button type="button" data-mode="rotation"
+                  onclick="setTournamentMode('rotation')">🍻 CASUAL NIGHT</button>
+        </div>
+        <div class="form-hint" id="nightModeHint"></div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" id="nightNameLabel">TOURNAMENT NAME</label>
         <input type="text" id="tournamentNameInput" class="form-control"
                placeholder="Friday Night Cup"
                maxlength="80" autocomplete="off">
       </div>
 
       <div class="form-group">
-        <label class="form-label">RACES PER HEAT (GROUPS &amp; FINAL)</label>
+        <label class="form-label" id="nightRacesLabel">RACES PER HEAT (GROUPS &amp; FINAL)</label>
         <select id="tournamentRacesSelect" class="form-control">
-          <option value="2">2 races</option>
-          <option value="3" selected>3 races</option>
-          <option value="4">4 races</option>
-          <option value="5">5 races</option>
-          <option value="6">6 races</option>
+          <!-- options injected by JS: they differ per kind of night -->
         </select>
+      </div>
+
+      <div class="form-group" id="nightRankingGroup" style="display:none;">
+        <label class="form-label">🏅 RANK THE NIGHT BY</label>
+        <select id="tournamentRankingSelect" class="form-control"
+                onchange="refreshTournamentPlan()">
+          <option value="average" selected>Average points per race</option>
+          <option value="total">Total points</option>
+        </select>
+        <div class="form-hint">
+          Average is fair when people play different numbers of races.
+          You can switch at any time during the night.
+        </div>
       </div>
 
       <div class="form-group">
@@ -207,7 +280,7 @@
       </div>
 
       <div class="form-group">
-        <label class="form-label">👥 PLAYERS (3–16)</label>
+        <label class="form-label" id="nightPlayersLabel">👥 PLAYERS (3–16)</label>
         <div id="tPlayerInputsList">
           <!-- Player rows injected by JS -->
         </div>
@@ -218,6 +291,10 @@
       </div>
 
       <div class="form-group">
+        <div class="plan-box" id="tPlanBox" style="display:none;"></div>
+      </div>
+
+      <div class="form-group" id="drawSection">
         <div id="drawControls" style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
           <button class="btn btn-gray btn-nav" onclick="drawTournamentGroups()">
             🎲 DRAW GROUPS
@@ -226,7 +303,6 @@
             Shuffles everyone into the groups below
           </span>
         </div>
-        <div class="plan-box" id="tPlanBox" style="display:none;"></div>
         <div class="draw-cols" id="tGroupCols"></div>
         <div class="form-hint">
           3–4 players go straight to a Grand Final. ⠿ drag to move
@@ -249,12 +325,12 @@
 <div class="modal-overlay" id="renameSessionModal">
   <div class="modal-box" style="max-width:440px;">
     <div class="modal-header">
-      <span>✏️ RENAME SESSION</span>
+      <span>✏️ RENAME</span>
       <button class="modal-close" onclick="closeRenameModal()">✕</button>
     </div>
     <div class="modal-body">
       <div class="form-group">
-        <label class="form-label">NEW SESSION NAME</label>
+        <label class="form-label">NEW NAME</label>
         <input type="text" id="renameInput" class="form-control"
                maxlength="80" autocomplete="off"
                placeholder="Session name">

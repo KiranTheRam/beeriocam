@@ -496,8 +496,11 @@ async function submitRename() {
   const type = _renameType;
   if (!name || !id) return;
 
-  // A tournament rename also rebuilds its child session names server-side.
-  const url = type === 'tournament' ? `/tournaments/${id}` : `/sessions/${id}`;
+  // A tournament or night rename also rebuilds its child session names
+  // server-side.
+  const url = type === 'tournament' ? `/tournaments/${id}`
+            : type === 'night' ? `/nights/${id}` : `/sessions/${id}`;
+  const label = { tournament: 'Tournament', night: 'Night' }[type] || 'Session';
   try {
     const resp = await fetch(url, {
       method:  'PATCH',
@@ -507,15 +510,15 @@ async function submitRename() {
     const data = await resp.json();
     if (data.success) {
       // Update card in DOM
-      const card = document.querySelector(type === 'tournament'
-        ? `[data-tournament-id="${id}"]` : `[data-session-id="${id}"]`);
+      const card = document.querySelector(type === 'session'
+        ? `[data-session-id="${id}"]` : `[data-tournament-id="${id}"]`);
       if (card) {
         const nameEl = card.querySelector('.session-name');
-        if (nameEl) nameEl.textContent = `🏆 ${name}`;
+        if (nameEl) nameEl.textContent = `${type === 'night' ? '🍻' : '🏆'} ${name}`;
         card.dataset.sessionName = name.toLowerCase();
       }
       closeRenameModal();
-      showToast('success', `${type === 'tournament' ? 'Tournament' : 'Session'} renamed to "${name}"`);
+      showToast('success', `${label} renamed to "${name}"`);
     } else {
       showToast('error', data.error || 'Rename failed');
     }
@@ -544,6 +547,58 @@ function confirmDeleteSession(sessionId, sessionName) {
 // each, the most the colour capture can read per Switch). Rows drag
 // between/within groups; row order inside a group is that Switch's
 // P1-P4 controller order.
+
+// The same modal starts either kind of night: a tournament (bracket)
+// or a casual rotation (no bracket, tables redrawn every round).
+let _tMode    = 'tournament';   // 'tournament' | 'rotation'
+const NIGHT_MODES = {
+  tournament: {
+    title: '🏆 NEW TOURNAMENT', nameLabel: 'TOURNAMENT NAME',
+    placeholder: 'Friday Night Cup',
+    racesLabel: 'RACES PER HEAT (GROUPS & FINAL)', races: [2, 3, 4, 5, 6], racesDefault: 3,
+    min: 3, max: 16, button: '🏁 START TOURNAMENT',
+    hint: 'Groups, then a Grand Final, then a champion.',
+  },
+  rotation: {
+    title: '🍻 NEW CASUAL NIGHT', nameLabel: 'NAME FOR THE NIGHT',
+    placeholder: 'Friday Night Karts',
+    racesLabel: 'RACES PER ROUND', races: [1, 2, 3, 4, 5, 6], racesDefault: 2,
+    min: 2, max: 24, button: '🍻 START THE NIGHT',
+    hint: 'No bracket. Tables are redrawn every round, everyone gets the ' +
+          'same share of races, and one leaderboard runs all night.',
+  },
+};
+
+function setTournamentMode(mode) {
+  _tMode = NIGHT_MODES[mode] ? mode : 'tournament';
+  const m = NIGHT_MODES[_tMode];
+  const set = (id, text) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+  set('nightModalTitle', m.title);
+  set('nightNameLabel', m.nameLabel);
+  set('nightRacesLabel', m.racesLabel);
+  set('nightPlayersLabel', `👥 PLAYERS (${m.min}–${m.max})`);
+  set('nightModeHint', m.hint);
+  set('createTournamentBtn', m.button);
+  const nameInput = document.getElementById('tournamentNameInput');
+  if (nameInput) nameInput.placeholder = m.placeholder;
+  document.querySelectorAll('#nightModeSeg button').forEach(btn =>
+    btn.classList.toggle('active', btn.dataset.mode === _tMode));
+  const races = document.getElementById('tournamentRacesSelect');
+  if (races) {
+    races.innerHTML = m.races.map(n =>
+      `<option value="${n}">${n} race${n === 1 ? '' : 's'}</option>`).join('');
+    races.value = String(m.racesDefault);
+  }
+  const rotation = _tMode === 'rotation';
+  const ranking = document.getElementById('nightRankingGroup');
+  if (ranking) ranking.style.display = rotation ? '' : 'none';
+  const draw = document.getElementById('drawSection');
+  if (draw) draw.style.display = rotation ? 'none' : '';
+  refreshTournamentDraw();
+}
 
 let _tPlan    = null;   // the planner's answer for the current inputs
 let _tPlanSeq = 0;      // drops replies that arrive out of order
@@ -591,15 +646,19 @@ async function fetchTournamentPlan() {
     box.innerHTML = html;
     box.style.display = '';
   };
-  if (count < 3) {
+  const least = NIGHT_MODES[_tMode].min;
+  if (count < least) {
     _tPlan = null;
-    show('<div class="plan-empty">Add at least 3 players to see the plan.</div>');
+    show(`<div class="plan-empty">Add at least ${least} players to see the plan.</div>`);
     return null;
   }
   const { switches, capture, races } = _tournamentSetup();
+  const extra = _tMode === 'rotation'
+    ? `&mode=rotation&ranking=${document.getElementById('tournamentRankingSelect')?.value || 'average'}`
+    : '';
   try {
     const resp = await fetch(`/api/plan?players=${count}&switches=${switches}` +
-                             `&capture=${capture}&races=${races}`);
+                             `&capture=${capture}&races=${races}${extra}`);
     const data = await resp.json();
     if (seq !== _tPlanSeq) return _tPlan;   // a newer request is in flight
     if (!resp.ok) {
@@ -610,7 +669,8 @@ async function fetchTournamentPlan() {
     _tPlan = data;
     show('<div class="plan-title">📋 THE PLAN</div><ol class="plan-steps">' +
          data.steps.map(step => `<li>${esc(step)}</li>`).join('') + '</ol>' +
-         `<div class="plan-total">${data.total_races} races in total</div>`);
+         (data.total_races
+           ? `<div class="plan-total">${data.total_races} races in total</div>` : ''));
     relabelTournamentGroups();
     return data;
   } catch (err) {
@@ -629,14 +689,14 @@ function refreshTournamentPlan() {
   _tPlanTimer = setTimeout(fetchTournamentPlan, 150);
 }
 
-function openNewTournamentModal() {
+function openNewTournamentModal(mode = 'tournament') {
   const modal = document.getElementById('newTournamentModal');
   if (!modal) return;
   modal.classList.add('active');
   const nameInput = document.getElementById('tournamentNameInput');
   if (nameInput) nameInput.value = '';
-  const races = document.getElementById('tournamentRacesSelect');
-  if (races) races.value = '3';
+  const ranking = document.getElementById('tournamentRankingSelect');
+  if (ranking) ranking.value = 'average';
   const switches = document.getElementById('tournamentSwitchesSelect');
   if (switches) switches.value = '2';
   fillCaptureSelect('tournamentCaptureSelect', 2, 1);
@@ -650,7 +710,7 @@ function openNewTournamentModal() {
   if (cols) cols.innerHTML = '';
   _bindTournamentDrag();
   _bindTournamentInputs();
-  refreshTournamentDraw();
+  setTournamentMode(mode);    // labels, race options, and the first plan
   setTimeout(() => nameInput?.focus(), 50);
 }
 
@@ -672,7 +732,7 @@ function closeNewTournamentModal() {
 function addTournamentPlayerInput() {
   const list = document.getElementById('tPlayerInputsList');
   if (!list) return;
-  if (list.querySelectorAll('.t-player-row').length >= 16) return;
+  if (list.querySelectorAll('.t-player-row').length >= NIGHT_MODES[_tMode].max) return;
 
   const row = document.createElement('div');
   row.className = 'player-input-row t-player-row';
@@ -735,6 +795,12 @@ function refreshTournamentDraw() {
   const controls = document.getElementById('drawControls');
   const cols     = document.getElementById('tGroupCols');
   if (!cols) return;
+  if (_tMode === 'rotation') {
+    // Nothing to draw up front: the app seats every round itself.
+    cols.innerHTML = '';
+    refreshTournamentPlan();
+    return;
+  }
   if (names.length <= 4) {
     if (controls) controls.style.display = 'none';
     renderSingleFinalColumn(names);
@@ -906,10 +972,50 @@ function _bindTournamentDrag() {
   });
 }
 
+// Start a casual night: the roster goes up as typed, the app seats
+// round 1 and every round after it.
+async function submitNewNight(name) {
+  const players = currentTournamentNames();
+  const m = NIGHT_MODES.rotation;
+  if (players.length < m.min || players.length > m.max) {
+    showToast('error', `A casual night needs ${m.min}–${m.max} players`);
+    return;
+  }
+  const setup = _tournamentSetup();
+  const btn = document.getElementById('createTournamentBtn');
+  btn.disabled    = true;
+  btn.textContent = 'STARTING…';
+  try {
+    const resp = await fetch('/nights', {
+      method:  'POST',
+      headers: {'Content-Type': 'application/json'},
+      body:    JSON.stringify({
+        name, players: players.map(n => ({ name: n })),
+        switches: setup.switches, capture_switches: setup.capture,
+        races_per_round: setup.races,
+        ranking: document.getElementById('tournamentRankingSelect')?.value || 'average',
+      }),
+    });
+    const data = await resp.json();
+    if (data.redirect) {
+      queueToast('success', `"${name}" is on. Round 1 is seated!`);
+      window.location.href = data.redirect;
+      return;
+    }
+    showToast('error', data.error || 'Something went wrong');
+  } catch (err) {
+    console.error(err);
+    showToast('error', 'Network error starting the night');
+  }
+  btn.disabled    = false;
+  btn.textContent = m.button;
+}
+
 async function submitNewTournament() {
   const nameInput = document.getElementById('tournamentNameInput');
   const name = nameInput?.value.trim();
   if (!name) { nameInput?.focus(); return; }
+  if (_tMode === 'rotation') return submitNewNight(name);
   const races = parseInt(document.getElementById('tournamentRacesSelect')?.value, 10) || 3;
 
   const cols = [...document.querySelectorAll('#tGroupCols .draw-col')];
@@ -966,13 +1072,16 @@ async function submitNewTournament() {
   }
 }
 
-function confirmDeleteTournament(tournamentId, tournamentName) {
+function confirmDeleteTournament(tournamentId, tournamentName, kind = 'tournament') {
   STATE.pendingDeleteId = tournamentId;
-  STATE.deleteType      = 'tournament';
+  STATE.deleteType      = 'tournament';   // nights share the route
   const title = document.getElementById('confirmTitle');
   const msg   = document.getElementById('confirmMsg');
-  if (title) title.textContent = '🗑️ DELETE TOURNAMENT?';
-  if (msg)   msg.textContent   = `Delete "${tournamentName}" with all its groups, final and races? This cannot be undone.`;
+  const night = kind === 'night';
+  if (title) title.textContent = night ? '🗑️ DELETE NIGHT?' : '🗑️ DELETE TOURNAMENT?';
+  if (msg)   msg.textContent   = night
+    ? `Delete "${tournamentName}" with all its rounds and races? This cannot be undone.`
+    : `Delete "${tournamentName}" with all its groups, final and races? This cannot be undone.`;
   document.getElementById('confirmOverlay')?.classList.add('active');
 }
 
@@ -1969,7 +2078,7 @@ async function executeDelete() {
       const data = await resp.json();
       if (data.success) {
         setTimeout(() => { if (card) card.remove(); }, 520);
-        showToast('success', 'Tournament deleted');
+        showToast('success', 'Deleted');
       } else {
         if (card) card.style.animation = '';
         showToast('error', data.error || 'Delete failed');
@@ -2220,6 +2329,7 @@ window.addTournamentPlayerInput    = addTournamentPlayerInput;
 window.removeTournamentPlayerInput = removeTournamentPlayerInput;
 window.drawTournamentGroups        = drawTournamentGroups;
 window.tournamentSwitchesChanged   = tournamentSwitchesChanged;
+window.setTournamentMode           = setTournamentMode;
 window.refreshTournamentPlan       = refreshTournamentPlan;
 window.fillCaptureSelect           = fillCaptureSelect;
 window.submitNewTournament         = submitNewTournament;

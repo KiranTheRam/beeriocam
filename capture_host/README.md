@@ -146,6 +146,10 @@ when the answer changes: new roster, new place to post, and the
 once the admin advances, and waits quietly whenever its Switch has
 nothing to play.
 
+A casual night works the same way: its Switches are listed too, and a
+following watcher picks up each new round's table (and its new seat
+order) the moment the admin starts the round.
+
 - Switch numbers are the ones on the tournament page's run sheet. The
   watcher cannot tell which console it is plugged into, so pick the
   Switch its capture stick is actually on.

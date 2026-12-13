@@ -118,6 +118,50 @@
 </div>
 {% endif %}
 
+<!-- ── Casual nights ── -->
+{% if nights_list %}
+<h2 class="section-title">🍻 CASUAL NIGHTS</h2>
+<div class="card card-flush" style="margin-bottom:24px;">
+  <div class="table-scroll-card">
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>NIGHT</th>
+        <th>DATE</th>
+        <th class="num">RACES</th>
+        <th>ON TOP</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for n in nights_list %}
+        <tr class="{{ 'row-first' if loop.index == 1 else '' }}">
+          <td>🍻 {{ n.name }}</td>
+          <td class="mut-cell">{{ n.date }}</td>
+          <td class="num">{{ n.races }}</td>
+          <td class="player-name">
+            {% if n.leader %}
+              {{ '🏁' if n.status == 'complete' else '🥇' }}
+              <a href="{{ url_for('player_stats', player_name=n.leader) }}"
+                 style="color:inherit; text-decoration:none; border-bottom:2px dotted currentColor;">{{ n.leader }}</a>
+              <span class="mut-cell">· {% if n.ranking == 'average' %}{{ '%.1f' | format(n.leader_score) }} avg{% else %}{{ n.leader_score }} pts{% endif %}{% if n.status != 'complete' %} · round {{ n.round }}{% endif %}</span>
+            {% else %}
+              <span class="mut-cell">No races yet</span>
+            {% endif %}
+          </td>
+          <td>
+            <a href="{{ url_for('night_detail', night_id=n.id) }}" class="btn btn-green btn-nav">
+              TABLE →
+            </a>
+          </td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+{% endif %}
+
 <!-- ── Course Records ── -->
 {% if course_records %}
 <h2 class="section-title">⏱ COURSE RECORDS</h2>

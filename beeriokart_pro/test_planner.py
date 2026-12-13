@@ -189,3 +189,151 @@ def test_capture_target_final_and_complete():
     final.update(race_count=3)
     assert planner.capture_target('final', [], final, 1) is None
     assert planner.capture_target('complete', [], final, 1) is None
+
+
+# ── Rotation nights ───────────────────────────────────────────
+def test_table_sizes():
+    assert planner.table_sizes(10, 2) == ([4, 4], 2)
+    assert planner.table_sizes(6, 2) == ([3, 3], 0)
+    assert planner.table_sizes(5, 2) == ([3, 2], 0)
+    assert planner.table_sizes(4, 3) == ([4], 0)      # one full race
+    assert planner.table_sizes(9, 3) == ([3, 3, 3], 0)
+    assert planner.table_sizes(2, 1) == ([2], 0)
+    with pytest.raises(planner.PlanError):
+        planner.table_sizes(1, 2)
+    for n in range(2, planner.MAX_ROSTER + 1):
+        for switches in range(1, planner.MAX_SWITCHES + 1):
+            sizes, bench = planner.table_sizes(n, switches)
+            assert sum(sizes) + bench == n
+            assert min(sizes) >= 2 and max(sizes) <= 4
+            assert len(sizes) <= switches
+            assert bench == max(0, n - 4 * switches)
+
+
+def play(names, switches, rounds):
+    """Run a rotation; returns (history, bench count per player)."""
+    history, sat = [], {n: 0 for n in names}
+    for number in range(rounds):
+        rnd = planner.plan_round(names, switches, history, seed=number)
+        seated = [p for t in rnd['tables'] for p in t['players']]
+        assert sorted(seated + rnd['bench']) == sorted(names)
+        assert [t['switch'] for t in rnd['tables']] == \
+            list(range(1, len(rnd['tables']) + 1))
+        for name in rnd['bench']:
+            sat[name] += 1
+        history.append(rnd['tables'])
+    return history, sat
+
+
+def test_rotation_shares_the_bench_evenly():
+    names = [chr(65 + i) for i in range(10)]
+    history, sat = play(names, 2, 10)
+    assert set(sat.values()) == {2}                   # 2 of 10 rounds each
+    # Nobody sits out twice in a row.
+    for before, after in zip(history, history[1:]):
+        seated = lambda rnd: {p for t in rnd for p in t['players']}
+        assert not (set(names) - seated(before)) & (set(names) - seated(after))
+
+    _, sat = play(names[:9], 2, 9)
+    assert set(sat.values()) == {1}
+
+
+def test_rotation_mixes_the_tables():
+    names = [chr(65 + i) for i in range(8)]
+    history, _ = play(names, 2, 7)
+    met = {}
+    for rnd in history:
+        for table in rnd:
+            for i, a in enumerate(table['players']):
+                for b in table['players'][i + 1:]:
+                    met[frozenset((a, b))] = met.get(frozenset((a, b)), 0) + 1
+    assert len(met) == 28                             # everyone met everyone
+    assert max(met.values()) <= 4                     # 7 rounds, 3 would be even
+
+
+def test_rotation_is_repeatable_and_keeps_seats():
+    names = ['Ann', 'Ben', 'Cal', 'Dee', 'Eve', 'Fay']
+    first = planner.plan_round(names, 2, [], seed=5)
+    assert first == planner.plan_round(names, 2, [], seed=5)
+    again = planner.plan_round(names, 2, [first['tables']], seed=6)
+    was = {name: (t['switch'], seat) for t in first['tables']
+           for seat, name in enumerate(t['players'])}
+    for table in again['tables']:
+        for seat, name in enumerate(table['players']):
+            if was[name][0] == table['switch']:
+                assert was[name][1] == seat           # same controller
+
+
+def test_rotation_newcomer_and_returner_get_in_first():
+    names = ['A', 'B', 'C', 'D', 'E']
+    history, _ = play(names, 1, 3)
+    rnd = planner.plan_round(names + ['New'], 1, history, seed=3)
+    assert 'New' in rnd['tables'][0]['players']
+    # Someone back from a break has waited longest, but owes nothing:
+    # they play this round and then take their turn like everyone else.
+    history.append(rnd['tables'])
+    later = planner.plan_round(names + ['New'], 1, history, seed=4)
+    assert len(later['bench']) == 2
+
+
+def test_plan_rotation_text_and_limits():
+    plan = planner.plan_rotation(10, switches=2, capture=1)
+    assert plan['table_sizes'] == [4, 4] and plan['bench'] == 2
+    text = ' '.join(plan['steps'])
+    assert '8 race each round' in text and '2 sit out' in text
+    assert '1 round in every 5' in text
+    assert 'average points per race' in text
+    assert '1 sits out' in ' '.join(planner.plan_rotation(5, 1)['steps'])
+    text = ' '.join(planner.plan_rotation(4, 3, ranking='total')['steps'])
+    assert 'Only 1 of your 3 Switches is needed' in text
+    assert 'Ranked by total points' in text
+    for bad in ({'players': 1}, {'players': 25},
+                {'players': 6, 'races_per_round': 0},
+                {'players': 6, 'ranking': 'vibes'},
+                {'players': 6, 'switches': 2, 'capture': 3}):
+        with pytest.raises(planner.PlanError):
+            planner.plan_rotation(**bad)
+
+
+def test_rank_night_by_average_or_total():
+    rows = [
+        {'player': 'Grinder', 'points': 96, 'wins': 2, 'races': 10},
+        {'player': 'Sharp',   'points': 78, 'wins': 4, 'races': 6},
+        {'player': 'Lucky',   'points': 15, 'wins': 1, 'races': 1},
+        {'player': 'Idle',    'points': 0,  'wins': 0, 'races': 0},
+    ]
+    by_avg = planner.rank_night(rows, 'average')
+    assert [r['player'] for r in by_avg] == ['Sharp', 'Grinder', 'Lucky', 'Idle']
+    assert by_avg[0]['avg_points'] == 13.0 and by_avg[0]['rank'] == 1
+    # One lucky race does not top the table under average ranking.
+    assert by_avg[2]['provisional'] is True and by_avg[0]['provisional'] is False
+
+    by_total = planner.rank_night(rows, 'total')
+    assert [r['player'] for r in by_total] == ['Grinder', 'Sharp', 'Lucky', 'Idle']
+    assert not any(r['provisional'] for r in by_total)
+    assert rows[0].get('rank') is None                # inputs untouched
+
+
+def test_rotation_sheet_and_capture_target():
+    one = block('', 1, 1, races=1)
+    two = block('', 2, 1, races=0)
+    two['session_id'] = 99
+    sheet = lambda **kw: planner.build_rotation_sheet(
+        'playing', 3, [one, two], ['Kim', 'Lou'], **kw)
+    assert sheet() == {'action': 'play', 'headline':
+                       'Round 3 is on. Sitting out: Kim and Lou.'}
+    assert planner.rotation_capture_target([one, two], 2) is two
+    assert planner.rotation_capture_target([one, two], 3) is None
+
+    one.update(race_count=2, pending_count=1)         # full, one to review
+    assert planner.rotation_capture_target([one, two], 1) is None
+    assert sheet()['action'] == 'review'
+    assert 'Switch 1' in sheet()['headline']
+
+    one.update(race_count=3, pending_count=0, done=True)
+    two.update(race_count=3, done=True)
+    done = sheet(upcoming={'bench': ['Ann']})
+    assert done == {'action': 'next', 'headline':
+                    'Round 3 is done. Start round 4. Sitting out next: Ann.'}
+    assert planner.build_rotation_sheet('complete', 3, [], [], winner='Ann') \
+        == {'action': 'done', 'headline': 'Ann won the night.'}

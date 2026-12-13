@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+{% block title %}🍻 {{ night.name }} – Beerio Kart Pro{% endblock %}
+
+{% block content %}
+
+<!-- Night marquee -->
+<div class="marquee">
+  <h1>🍻 {{ night.name }}</h1>
+</div>
+
+<div class="status-strip" id="nightStrip">
+  <span class="status-step active" id="nightRoundLabel">ROUND {{ night.round }}</span>
+  <span class="chip" id="nightRaceCount"></span>
+  <span style="flex:1;"></span>
+  <button class="btn btn-gray btn-nav admin-only" onclick="openEditNightModal()"
+          title="Rename the night, change races per round, Switches or ranking">
+    ✏️ EDIT
+  </button>
+  <button class="btn btn-gray btn-nav" onclick="document.documentElement.requestFullscreen?.()"
+          title="Fullscreen spectator view. Admin controls hide; ESC returns">
+    ⛶ BIG SCREEN
+  </button>
+</div>
+
+<!-- Winner banner (ended nights only) -->
+<div class="champion-banner" id="nightWinnerBanner" style="display:none;">
+  <span class="crown">🏁</span>
+  <div class="champ-label">WINNER OF THE NIGHT</div>
+  <div class="champ-name" id="nightWinnerName"></div>
+  <div class="champ-sub" id="nightWinnerSub"></div>
+</div>
+
+<!-- Run sheet: this round's tables, who sits out, and the next round
+     as it would be drawn right now. Rendered by night.js from the
+     overview payload, re-rendered by the live refresh. -->
+<div class="runsheet" id="nightSheet"></div>
+
+<div class="two-col night-cols">
+  <div>
+    <h2 class="section-title">🏅 LEADERBOARD</h2>
+    <div class="rank-by">
+      <span class="rank-by-label">RANKED BY</span>
+      <div class="seg" id="rankingSeg">
+        <button type="button" data-ranking="average" onclick="setNightRanking('average')">AVG POINTS</button>
+        <button type="button" data-ranking="total" onclick="setNightRanking('total')">TOTAL POINTS</button>
+      </div>
+    </div>
+    <div class="card card-flush">
+      <div class="table-scroll-card">
+        <table class="standings-table night-board">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>PLAYER</th>
+              <th class="num" data-col="average">AVG</th>
+              <th class="num" data-col="total">PTS</th>
+              <th class="num">RACES</th>
+              <th class="num">WINS</th>
+            </tr>
+          </thead>
+          <tbody id="nightBoard"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="form-hint" id="nightBoardHint"></div>
+  </div>
+
+  <div>
+    <h2 class="section-title">👥 PLAYERS</h2>
+    <div class="card card-flush">
+      <div id="nightRoster"></div>
+      <div class="roster-add admin-only">
+        <input type="text" id="nightAddInput" class="form-control"
+               placeholder="Someone just arrived…" maxlength="30" autocomplete="off"
+               onkeydown="if (event.key === 'Enter') addNightPlayer()">
+        <button class="btn btn-blue btn-nav" onclick="addNightPlayer()">➕ ADD</button>
+      </div>
+    </div>
+    <div class="form-hint admin-only">
+      Changes apply from the next round. ☕ takes someone out of the
+      rotation without losing their results.
+    </div>
+
+    <h2 class="section-title" style="margin-top:22px;">📜 ROUNDS</h2>
+    <div class="card card-flush" id="nightHistory"></div>
+  </div>
+</div>
+
+<!-- ── Edit Night Modal ── -->
+<div class="modal-overlay" id="editNightModal">
+  <div class="modal-box" style="max-width:480px;">
+    <div class="modal-header">
+      <span>✏️ EDIT NIGHT</span>
+      <button class="modal-close" onclick="closeEditNightModal()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-group">
+        <label class="form-label">NAME FOR THE NIGHT</label>
+        <input type="text" id="editNightName" class="form-control"
+               maxlength="80" autocomplete="off">
+      </div>
+      <div class="form-group">
+        <label class="form-label">RACES PER ROUND</label>
+        <select id="editNightRaces" class="form-control">
+          <option value="1">1 race</option>
+          <option value="2">2 races</option>
+          <option value="3">3 races</option>
+          <option value="4">4 races</option>
+          <option value="5">5 races</option>
+          <option value="6">6 races</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label">🎮 SWITCHES</label>
+        <div class="form-row">
+          <select id="editNightSwitches" class="form-control"
+                  onchange="fillCaptureSelect('editNightCapture', this.value)">
+            <option value="1">1 Switch</option>
+            <option value="2">2 Switches</option>
+            <option value="3">3 Switches</option>
+            <option value="4">4 Switches</option>
+          </select>
+          <select id="editNightCapture" class="form-control"></select>
+        </div>
+        <div class="form-hint">
+          Race and Switch counts apply from the next round.
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-gray" onclick="closeEditNightModal()">CANCEL</button>
+      <button class="btn btn-green" id="editNightBtn" onclick="submitEditNight()">
+        💾 SAVE
+      </button>
+    </div>
+  </div>
+</div>
+
+{% endblock %}
+
+{% block extra_js %}
+<script>
+  window.NIGHT_SEED = {{ night | tojson }};
+</script>
+<script src="{{ url_for('static', filename='js/night.js') }}"></script>
+{% endblock %}

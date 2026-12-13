@@ -247,6 +247,14 @@ def init_db():
         "ALTER TABLE tournaments ADD COLUMN capture_switches INTEGER NOT NULL DEFAULT 1",
         "ALTER TABLE sessions ADD COLUMN switch_num INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE sessions ADD COLUMN play_order INTEGER NOT NULL DEFAULT 0",
+        # Casual rotation nights share the tournaments table: kind
+        # 'rotation', a roster of {name, active}, and how the night's
+        # table is ranked. Their sessions are stage 'round', one per
+        # Switch per round.
+        "ALTER TABLE tournaments ADD COLUMN kind TEXT NOT NULL DEFAULT 'tournament'",
+        "ALTER TABLE tournaments ADD COLUMN ranking TEXT NOT NULL DEFAULT 'average'",
+        "ALTER TABLE tournaments ADD COLUMN roster TEXT NOT NULL DEFAULT '[]'",
+        "ALTER TABLE sessions ADD COLUMN round_num INTEGER NOT NULL DEFAULT 0",
     ):
         try:
             conn.execute(ddl)
@@ -788,13 +796,16 @@ def index():
             'standings': standings[:3],
         })
 
-    tournaments_data = [
-        _tournament_overview(conn, trow) for trow in conn.execute(
-            'SELECT * FROM tournaments ORDER BY created_at DESC').fetchall()
-    ]
+    trows = conn.execute(
+        'SELECT * FROM tournaments ORDER BY created_at DESC, id DESC'
+    ).fetchall()
+    tournaments_data = [_tournament_overview(conn, trow) for trow in trows
+                        if not _is_night(trow)]
+    nights_data = [_night_overview(conn, trow) for trow in trows
+                   if _is_night(trow)]
     conn.close()
     return render_template('index.html', sessions=sessions_data,
-                           tournaments=tournaments_data)
+                           tournaments=tournaments_data, nights=nights_data)
 
 
 @app.route('/sessions', methods=['POST'])
@@ -861,6 +872,10 @@ def update_session(session_id):
     if 'add_player' in data:
         if dict(sess).get('tournament_id'):
             conn.close()
+            if sess['stage'] == 'round':
+                return jsonify({'error': 'This table was seated by the '
+                                         'rotation. Add players on the '
+                                         "night's page instead"}), 400
             return jsonify({'error': 'Tournament rosters are fixed. '
                                      'Edit the tournament instead'}), 400
         player = data['add_player'].strip()
@@ -916,10 +931,13 @@ def session_detail(session_id):
     # Group/final sessions link back to their tournament page.
     tournament = None
     if sess_dict.get('tournament_id'):
-        trow = conn.execute('SELECT id, name FROM tournaments WHERE id = ?',
-                            (sess_dict['tournament_id'],)).fetchone()
+        trow = conn.execute(
+            'SELECT id, name, kind FROM tournaments WHERE id = ?',
+            (sess_dict['tournament_id'],)).fetchone()
         if trow:
             tournament = {'id': trow['id'], 'name': trow['name'],
+                          'kind': trow['kind'],
+                          'round': sess_dict.get('round_num') or 0,
                           'stage': sess_dict.get('stage', ''),
                           'group_label': sess_dict.get('group_label', ''),
                           'switch': sess_dict.get('switch_num') or 0}
@@ -1177,13 +1195,21 @@ def _switch_counts(data, switches, capture):
 @require_admin
 def plan_preview():
     """The planner's answer for a head count and a Switch count, for
-    the new-tournament modal: ?players=13&switches=2&capture=1&races=3."""
+    the new-night modal: ?players=13&switches=2&capture=1&races=3, plus
+    mode=rotation (and ranking=average|total) for a casual night."""
     try:
-        plan = planner.plan_tournament(
-            int(request.args.get('players', 0)),
-            switches=int(request.args.get('switches', 1)),
-            capture=int(request.args.get('capture', 0)),
-            races_per_heat=int(request.args.get('races', 3)))
+        players  = int(request.args.get('players', 0))
+        switches = int(request.args.get('switches', 1))
+        capture  = int(request.args.get('capture', 0))
+        if request.args.get('mode') == 'rotation':
+            plan = planner.plan_rotation(
+                players, switches=switches, capture=capture,
+                races_per_round=int(request.args.get('races', 2)),
+                ranking=request.args.get('ranking', 'average'))
+        else:
+            plan = planner.plan_tournament(
+                players, switches=switches, capture=capture,
+                races_per_heat=int(request.args.get('races', 3)))
     except planner.PlanError as exc:
         return jsonify({'error': str(exc)}), 400
     except (TypeError, ValueError):
@@ -1302,7 +1328,7 @@ def update_tournament(tournament_id):
     conn = get_db()
     trow = conn.execute('SELECT * FROM tournaments WHERE id = ?',
                         (tournament_id,)).fetchone()
-    if not trow:
+    if not trow or _is_night(trow):
         conn.close()
         return jsonify({'error': 'Tournament not found'}), 404
     children = _tournament_children(conn, tournament_id)
@@ -1372,33 +1398,8 @@ def update_tournament(tournament_id):
             'UPDATE sessions SET name = ?, players = ?, characters = ? '
             'WHERE id = ?',
             (sess_name, json.dumps(players), json.dumps(chars), c['id']))
-        if not mapping:
-            continue
-        for race in conn.execute(
-                'SELECT id, results, lap_times, total_times FROM races '
-                'WHERE session_id = ?', (c['id'],)).fetchall():
-            res = json.loads(race['results'] or '{}')
-            res['places']    = {k: rn(v) for k, v
-                                in (res.get('places') or {}).items()}
-            res['dqs']       = [rn(x) for x in (res.get('dqs') or [])]
-            res['penalties'] = {rn(k): v for k, v
-                                in (res.get('penalties') or {}).items()}
-            updates = {'results': json.dumps(res)}
-            for col in ('lap_times', 'total_times'):
-                raw = race[col]
-                if raw:
-                    try:
-                        d = json.loads(raw)
-                    except (ValueError, TypeError):
-                        continue
-                    if isinstance(d, dict):
-                        updates[col] = json.dumps({rn(k): v
-                                                   for k, v in d.items()})
-            conn.execute(
-                'UPDATE races SET ' +
-                ', '.join(f'{col} = ?' for col in updates) +
-                ' WHERE id = ?',
-                (*updates.values(), race['id']))
+        if mapping:
+            _rename_in_races(conn, c['id'], rn)
 
     champion = rn(trow['champion']) if trow['champion'] else ''
     conn.execute(
@@ -1414,6 +1415,36 @@ def update_tournament(tournament_id):
     conn.commit()
     conn.close()
     return jsonify({'success': True})
+
+
+def _rename_in_races(conn, session_id, rn):
+    """Apply a name-mapping function to everything a session's races
+    store names in: results, lap times and total times."""
+    for race in conn.execute(
+            'SELECT id, results, lap_times, total_times FROM races '
+            'WHERE session_id = ?', (session_id,)).fetchall():
+        res = json.loads(race['results'] or '{}')
+        res['places']    = {k: rn(v) for k, v
+                            in (res.get('places') or {}).items()}
+        res['dqs']       = [rn(x) for x in (res.get('dqs') or [])]
+        res['penalties'] = {rn(k): v for k, v
+                            in (res.get('penalties') or {}).items()}
+        updates = {'results': json.dumps(res)}
+        for col in ('lap_times', 'total_times'):
+            raw = race[col]
+            if raw:
+                try:
+                    d = json.loads(raw)
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(d, dict):
+                    updates[col] = json.dumps({rn(k): v
+                                               for k, v in d.items()})
+        conn.execute(
+            'UPDATE races SET ' +
+            ', '.join(f'{col} = ?' for col in updates) +
+            ' WHERE id = ?',
+            (*updates.values(), race['id']))
 
 
 def _seat_heat(conn, tournament_id, session_id, switch):
@@ -1446,8 +1477,9 @@ def tournament_move_heat(tournament_id, session_id):
     waiting heat onto a free Switch makes it the one playing there."""
     data = request.get_json(silent=True) or {}
     conn = get_db()
-    trow = conn.execute('SELECT switches FROM tournaments WHERE id = ?',
-                        (tournament_id,)).fetchone()
+    trow = conn.execute(
+        "SELECT switches FROM tournaments WHERE id = ? "
+        "AND kind = 'tournament'", (tournament_id,)).fetchone()
     sess = conn.execute(
         'SELECT id, switch_num FROM sessions WHERE id = ? '
         'AND tournament_id = ?', (session_id, tournament_id)).fetchone()
@@ -1481,6 +1513,9 @@ def tournament_detail(tournament_id):
     if not trow:
         conn.close()
         return redirect(url_for('index'))
+    if _is_night(trow):
+        conn.close()
+        return redirect(url_for('night_detail', night_id=tournament_id))
     overview = _tournament_overview(conn, trow)
     conn.close()
     return render_template('tournament.html', tournament=overview)
@@ -1495,7 +1530,8 @@ def tournament_state(tournament_id):
     conn = get_db()
     trow = conn.execute(
         'SELECT status, switches, capture_switches, races_per_heat '
-        'FROM tournaments WHERE id = ?', (tournament_id,)).fetchone()
+        "FROM tournaments WHERE id = ? AND kind = 'tournament'",
+        (tournament_id,)).fetchone()
     if not trow:
         conn.close()
         return jsonify({'error': 'Tournament not found'}), 404
@@ -1526,7 +1562,7 @@ def tournament_data(tournament_id):
     conn = get_db()
     trow = conn.execute('SELECT * FROM tournaments WHERE id = ?',
                         (tournament_id,)).fetchone()
-    if not trow:
+    if not trow or _is_night(trow):
         conn.close()
         return jsonify({'error': 'Tournament not found'}), 404
     overview = _tournament_overview(conn, trow)
@@ -1650,8 +1686,9 @@ def tournament_uncrown(tournament_id):
     """Undo a mistaken crowning: back to the final stage with the
     champion cleared. The final session and its races are untouched."""
     conn = get_db()
-    trow = conn.execute('SELECT status FROM tournaments WHERE id = ?',
-                        (tournament_id,)).fetchone()
+    trow = conn.execute(
+        "SELECT status FROM tournaments WHERE id = ? "
+        "AND kind = 'tournament'", (tournament_id,)).fetchone()
     if not trow:
         conn.close()
         return jsonify({'error': 'Tournament not found'}), 404
@@ -1708,6 +1745,502 @@ def delete_tournament(tournament_id):
         _delete_session_captures(conn, child['id'])
         conn.execute('DELETE FROM sessions WHERE id = ?', (child['id'],))
     conn.execute('DELETE FROM tournaments WHERE id = ?', (tournament_id,))
+    conn.commit()
+    conn.close()
+    return jsonify({'success': True})
+
+
+# ── Casual rotation nights ────────────────────────────────────
+# A night with no bracket: every round the planner seats the active
+# players across the Switches, and one leaderboard runs over all of it.
+# Like a tournament it is a thin layer over ordinary sessions (one per
+# table per round), stored in the tournaments table with kind
+# 'rotation', so capture, review, laps and the watcher's follow mode
+# all work unchanged.
+
+def _is_night(trow):
+    return trow['kind'] == 'rotation'
+
+
+def _get_night(conn, night_id):
+    trow = conn.execute('SELECT * FROM tournaments WHERE id = ?',
+                        (night_id,)).fetchone()
+    return trow if trow and _is_night(trow) else None
+
+
+def _night_roster(trow):
+    """[{name, active}] in the order players joined."""
+    try:
+        roster = json.loads(trow['roster'] or '[]')
+    except (ValueError, TypeError):
+        roster = []
+    return [{'name': str(p.get('name', '')).strip(),
+             'active': bool(p.get('active', True))}
+            for p in roster if isinstance(p, dict) and p.get('name')]
+
+
+def _night_rounds(conn, night_id):
+    """A night's table sessions by round: {round_num: [rows by Switch]}."""
+    rounds = {}
+    for row in conn.execute(
+            "SELECT * FROM sessions WHERE tournament_id = ? "
+            "AND stage = 'round' ORDER BY round_num, switch_num, id",
+            (night_id,)).fetchall():
+        rounds.setdefault(row['round_num'], []).append(row)
+    return rounds
+
+
+def _night_history(rounds):
+    """Past rounds as planner.plan_round takes them, oldest first."""
+    return [[{'switch': s['switch_num'],
+              'players': json.loads(s['players'] or '[]')}
+             for s in rounds[n]] for n in sorted(rounds)]
+
+
+def _plan_next_round(trow, roster, rounds):
+    """(round number, seating) for the round after the last one. The
+    seed is fixed per night and round, so the preview on the page and
+    the round that actually starts are the same draw. May raise
+    planner.PlanError (fewer than two active players)."""
+    number = (max(rounds) if rounds else 0) + 1
+    active = [p['name'] for p in roster if p['active']]
+    return number, planner.plan_round(
+        active, trow['switches'], _night_history(rounds),
+        seed=trow['id'] * 1000 + number)
+
+
+def _round_session_name(night_name, round_num, switch):
+    return f'{night_name} - Round {round_num} - Switch {switch}'
+
+
+def _create_round(conn, trow, number, seating):
+    for table in seating['tables']:
+        conn.execute(
+            'INSERT INTO sessions (name, players, characters, tournament_id,'
+            ' stage, group_label, switch_num, play_order, round_num)'
+            ' VALUES (?,?,?,?,?,?,?,?,?)',
+            (_round_session_name(trow['name'], number, table['switch']),
+             json.dumps(table['players']), '{}', trow['id'], 'round', '',
+             table['switch'], number, number))
+
+
+def _night_overview(conn, trow):
+    """The dict behind the night page and its /data poll: this round's
+    tables, who is sitting out, the next round as it would be drawn
+    right now, the roster and the leaderboard."""
+    roster    = _night_roster(trow)
+    rounds    = _night_rounds(conn, trow['id'])
+    round_num = max(rounds) if rounds else 0
+    target    = trow['races_per_heat']
+
+    tables = []
+    for sess in rounds.get(round_num, []):
+        table = _tournament_session_block(conn, sess, target)
+        table['capture'] = table['switch'] <= trow['capture_switches']
+        tables.append(table)
+    playing = {p.lower() for t in tables for p in t['players']}
+    bench   = [p['name'] for p in roster
+               if p['active'] and p['name'].lower() not in playing]
+
+    # One leaderboard across every table of every round.
+    names = [p['name'] for p in roster]
+    ids   = [s['id'] for n in rounds for s in rounds[n]]
+    races = conn.execute(
+        "SELECT * FROM races WHERE status = 'confirmed' AND session_id IN "
+        f"({','.join('?' * len(ids))}) ORDER BY id", ids).fetchall() \
+        if ids else []
+    standings = _standings_json(
+        calculate_standings(races, canonical_players=names))
+    ranked = {row['player'].lower() for row in standings}
+    for name in names:
+        if name.lower() not in ranked:
+            standings.append({'player': name, 'points': 0, 'wins': 0,
+                              'dqs': 0, 'races': 0, 'penalties': 0,
+                              'avg_position': None})
+    leaderboard = planner.rank_night(standings, trow['ranking'])
+
+    try:
+        number, seating = _plan_next_round(trow, roster, rounds)
+        upcoming = {'round': number, **seating}
+    except planner.PlanError as exc:
+        upcoming = {'round': round_num + 1, 'tables': [], 'bench': [],
+                    'error': str(exc)}
+
+    rounds_played = {}
+    for n in rounds:
+        for sess in rounds[n]:
+            for name in json.loads(sess['players'] or '[]'):
+                rounds_played[name.lower()] = \
+                    rounds_played.get(name.lower(), 0) + 1
+    sheet = planner.build_rotation_sheet(
+        trow['status'], round_num, tables, bench, upcoming,
+        winner=trow['champion'])
+    return {
+        'id':              trow['id'],
+        'name':            trow['name'],
+        'kind':            'rotation',
+        'status':          trow['status'],
+        'winner':          trow['champion'],
+        'ranking':         trow['ranking'],
+        'races_per_round': target,
+        'switches':         trow['switches'],
+        'capture_switches': trow['capture_switches'],
+        'created_at':      trow['created_at'],
+        'round':           round_num,
+        'tables':          tables,
+        'bench':           bench,
+        'upcoming':        upcoming,
+        'action':          sheet['action'],
+        'headline':        sheet['headline'],
+        # The latest round can be taken back while nobody has raced it.
+        'can_undo':        (trow['status'] == 'playing' and round_num > 1
+                            and not any(t['race_count'] or t['pending_count']
+                                        for t in tables)),
+        'roster': [{'name': p['name'], 'active': p['active'],
+                    'playing': p['name'].lower() in playing,
+                    'rounds': rounds_played.get(p['name'].lower(), 0)}
+                   for p in roster],
+        'all_players':     names,
+        'leaderboard':     leaderboard,
+        'total_races':     len(races),
+        'watcher':         any(t['watcher'] for t in tables),
+        'history': [{'round': n,
+                     'tables': [{'session_id': s['id'],
+                                 'switch': s['switch_num'],
+                                 'players': json.loads(s['players'] or '[]')}
+                                for s in rounds[n]]}
+                    for n in sorted(rounds, reverse=True)],
+    }
+
+
+@app.route('/nights', methods=['POST'])
+@require_admin
+def create_night():
+    """Start a casual night and seat its first round. Body: {name,
+    players: [{name}], switches, capture_switches, races_per_round,
+    ranking}."""
+    data = request.get_json(silent=True) or {}
+    name = (data.get('name') or '').strip()
+    if not name:
+        return jsonify({'error': 'A name is required'}), 400
+    try:
+        races = int(data.get('races_per_round', 2))
+    except (TypeError, ValueError):
+        races = 0
+    if not 1 <= races <= 6:
+        return jsonify({'error': 'Races per round must be 1-6'}), 400
+    ranking = data.get('ranking', 'average')
+    if ranking not in planner.RANKINGS:
+        return jsonify({'error': 'Ranking must be average or total'}), 400
+    try:
+        switches, capture = _switch_counts(data, 2, 1)
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+
+    roster, seen = [], set()
+    for p in data.get('players') or []:
+        pname = ((p.get('name') if isinstance(p, dict) else str(p)) or '')
+        pname = pname.strip()
+        if not pname:
+            continue
+        if pname.lower() in seen:
+            return jsonify({'error': f'Duplicate player: {pname}'}), 400
+        seen.add(pname.lower())
+        roster.append({'name': pname, 'active': True})
+    if not 2 <= len(roster) <= planner.MAX_ROSTER:
+        return jsonify({'error': 'A casual night needs '
+                                 f'2-{planner.MAX_ROSTER} players'}), 400
+
+    conn = get_db()
+    cur = conn.execute(
+        'INSERT INTO tournaments (name, races_per_heat, status, switches,'
+        ' capture_switches, kind, ranking, roster)'
+        " VALUES (?, ?, 'playing', ?, ?, 'rotation', ?, ?)",
+        (name, races, switches, capture, ranking, json.dumps(roster)))
+    trow = conn.execute('SELECT * FROM tournaments WHERE id = ?',
+                        (cur.lastrowid,)).fetchone()
+    number, seating = _plan_next_round(trow, roster, {})
+    _create_round(conn, trow, number, seating)
+    conn.commit()
+    conn.close()
+    return jsonify({'id': trow['id'],
+                    'redirect': url_for('night_detail', night_id=trow['id'])})
+
+
+@app.route('/nights/<int:night_id>')
+@require_auth
+def night_detail(night_id):
+    # Viewers get the page read-only, like tournaments.
+    conn = get_db()
+    trow = _get_night(conn, night_id)
+    if not trow:
+        conn.close()
+        return redirect(url_for('index'))
+    overview = _night_overview(conn, trow)
+    conn.close()
+    return render_template('night.html', night=overview)
+
+
+@app.route('/nights/<int:night_id>/data')
+@require_auth
+def night_data(night_id):
+    conn = get_db()
+    trow = _get_night(conn, night_id)
+    if not trow:
+        conn.close()
+        return jsonify({'error': 'Night not found'}), 404
+    overview = _night_overview(conn, trow)
+    conn.close()
+    return jsonify(overview)
+
+
+@app.route('/nights/<int:night_id>/state')
+@require_auth
+def night_state(night_id):
+    """Cheap poll target for the night page: everything that would
+    change what it shows. The page refetches /data when this differs."""
+    conn = get_db()
+    trow = _get_night(conn, night_id)
+    if not trow:
+        conn.close()
+        return jsonify({'error': 'Night not found'}), 404
+    sessions = {}
+    for row in conn.execute(
+            "SELECT id FROM sessions WHERE tournament_id = ?",
+            (night_id,)).fetchall():
+        sessions[row['id']] = {'pending': [], 'confirmed': [],
+                               'watcher': watcher_online(row['id'])}
+    for race in conn.execute(
+            'SELECT r.id, r.status, r.session_id FROM races r '
+            'JOIN sessions s ON s.id = r.session_id '
+            'WHERE s.tournament_id = ? ORDER BY r.id',
+            (night_id,)).fetchall():
+        key = 'pending' if race['status'] == 'proposed' else 'confirmed'
+        sessions[race['session_id']][key].append(race['id'])
+    conn.close()
+    return jsonify({
+        'status': trow['status'],
+        'setup': [trow['name'], trow['switches'], trow['capture_switches'],
+                  trow['races_per_heat'], trow['ranking'], trow['roster']],
+        'sessions': sessions,
+    })
+
+
+@app.route('/nights/<int:night_id>', methods=['PATCH'])
+@require_admin
+def update_night(night_id):
+    """Edit a night: {name, races_per_round, switches, capture_switches,
+    ranking}, any subset. Switch and race counts apply from the next
+    round; the ranking re-sorts the leaderboard at once."""
+    data = request.get_json(silent=True) or {}
+    conn = get_db()
+    trow = _get_night(conn, night_id)
+    if not trow:
+        conn.close()
+        return jsonify({'error': 'Night not found'}), 404
+
+    name = trow['name']
+    if 'name' in data:
+        name = (data.get('name') or '').strip()
+        if not name:
+            conn.close()
+            return jsonify({'error': 'A name is required'}), 400
+    races = trow['races_per_heat']
+    if 'races_per_round' in data:
+        try:
+            races = int(data['races_per_round'])
+        except (TypeError, ValueError):
+            races = 0
+        if not 1 <= races <= 6:
+            conn.close()
+            return jsonify({'error': 'Races per round must be 1-6'}), 400
+    ranking = data.get('ranking', trow['ranking'])
+    if ranking not in planner.RANKINGS:
+        conn.close()
+        return jsonify({'error': 'Ranking must be average or total'}), 400
+    try:
+        switches, capture = _switch_counts(
+            data, trow['switches'], trow['capture_switches'])
+    except ValueError as exc:
+        conn.close()
+        return jsonify({'error': str(exc)}), 400
+
+    conn.execute(
+        'UPDATE tournaments SET name = ?, races_per_heat = ?, ranking = ?, '
+        'switches = ?, capture_switches = ? WHERE id = ?',
+        (name, races, ranking, switches, capture, night_id))
+    if name != trow['name']:
+        for sess in conn.execute(
+                "SELECT id, round_num, switch_num FROM sessions "
+                "WHERE tournament_id = ? AND stage = 'round'",
+                (night_id,)).fetchall():
+            conn.execute(
+                'UPDATE sessions SET name = ? WHERE id = ?',
+                (_round_session_name(name, sess['round_num'],
+                                     sess['switch_num']), sess['id']))
+    conn.commit()
+    conn.close()
+    return jsonify({'success': True})
+
+
+@app.route('/nights/<int:night_id>/rounds', methods=['POST'])
+@require_admin
+def night_next_round(night_id):
+    """Seat and start the next round with whoever is active right now."""
+    conn = get_db()
+    trow = _get_night(conn, night_id)
+    if not trow:
+        conn.close()
+        return jsonify({'error': 'Night not found'}), 404
+    if trow['status'] != 'playing':
+        conn.close()
+        return jsonify({'error': 'This night has ended. Resume it first'}), 400
+    try:
+        number, seating = _plan_next_round(
+            trow, _night_roster(trow), _night_rounds(conn, night_id))
+    except planner.PlanError as exc:
+        conn.close()
+        return jsonify({'error': str(exc)}), 400
+    _create_round(conn, trow, number, seating)
+    conn.commit()
+    conn.close()
+    return jsonify({'success': True, 'round': number, **seating})
+
+
+@app.route('/nights/<int:night_id>/rounds/latest', methods=['DELETE'])
+@require_admin
+def night_undo_round(night_id):
+    """Take back the latest round while nobody has raced in it (a
+    mis-tap, or the roster changed right after it started)."""
+    conn = get_db()
+    trow = _get_night(conn, night_id)
+    if not trow:
+        conn.close()
+        return jsonify({'error': 'Night not found'}), 404
+    rounds = _night_rounds(conn, night_id)
+    number = max(rounds) if rounds else 0
+    if number <= 1:
+        conn.close()
+        return jsonify({'error': 'There is no round to take back'}), 400
+    ids = [s['id'] for s in rounds[number]]
+    raced = conn.execute(
+        'SELECT COUNT(*) AS n FROM races WHERE session_id IN '
+        f"({','.join('?' * len(ids))})", ids).fetchone()['n']
+    if raced:
+        conn.close()
+        return jsonify({'error': f'Round {number} already has races. '
+                                 'Delete them first'}), 400
+    for sid in ids:
+        conn.execute('DELETE FROM sessions WHERE id = ?', (sid,))
+    conn.commit()
+    conn.close()
+    return jsonify({'success': True, 'round': number - 1})
+
+
+@app.route('/nights/<int:night_id>/roster', methods=['POST'])
+@require_admin
+def night_roster(night_id):
+    """Change who is in the rotation, from the next round on. Body is
+    one of: {add: name}, {name, active: bool} (a break, or back from
+    one), {rename: {from, to}} (carried through recorded races)."""
+    data = request.get_json(silent=True) or {}
+    conn = get_db()
+    trow = _get_night(conn, night_id)
+    if not trow:
+        conn.close()
+        return jsonify({'error': 'Night not found'}), 404
+    roster = _night_roster(trow)
+    by_low = {p['name'].lower(): p for p in roster}
+
+    def fail(message, code=400):
+        conn.close()
+        return jsonify({'error': message}), code
+
+    if 'add' in data:
+        name = (data.get('add') or '').strip()
+        if not name:
+            return fail('A name is required')
+        if name.lower() in by_low:
+            return fail(f'{name} is already on the list')
+        if len(roster) >= planner.MAX_ROSTER:
+            return fail(f'A night holds at most {planner.MAX_ROSTER} players')
+        roster.append({'name': name, 'active': True})
+    elif 'rename' in data:
+        change = data.get('rename') or {}
+        frm = (change.get('from') or '').strip()
+        to  = (change.get('to') or '').strip()
+        if frm.lower() not in by_low:
+            return fail(f'{frm} is not on the list')
+        if not to:
+            return fail('A name is required')
+        if to.lower() != frm.lower() and to.lower() in by_low:
+            return fail(f'{to} is already on the list')
+        old = by_low[frm.lower()]['name']
+        by_low[frm.lower()]['name'] = to
+
+        def rn(value):
+            return to if str(value).strip().lower() == old.lower() else value
+
+        for sess in conn.execute(
+                'SELECT id, players FROM sessions WHERE tournament_id = ?',
+                (night_id,)).fetchall():
+            players = [rn(p) for p in json.loads(sess['players'] or '[]')]
+            conn.execute('UPDATE sessions SET players = ? WHERE id = ?',
+                         (json.dumps(players), sess['id']))
+            _rename_in_races(conn, sess['id'], rn)
+        if trow['champion'].lower() == old.lower():
+            conn.execute('UPDATE tournaments SET champion = ? WHERE id = ?',
+                         (to, night_id))
+    else:
+        name = (data.get('name') or '').strip()
+        if name.lower() not in by_low:
+            return fail(f'{name} is not on the list')
+        by_low[name.lower()]['active'] = bool(data.get('active'))
+
+    conn.execute('UPDATE tournaments SET roster = ? WHERE id = ?',
+                 (json.dumps(roster), night_id))
+    conn.commit()
+    conn.close()
+    return jsonify({'success': True})
+
+
+@app.route('/nights/<int:night_id>/end', methods=['POST'])
+@require_admin
+def night_end(night_id):
+    """Call it a night: the leaderboard's leader, under the current
+    ranking, is recorded as the winner. Not a tournament title."""
+    conn = get_db()
+    trow = _get_night(conn, night_id)
+    if not trow:
+        conn.close()
+        return jsonify({'error': 'Night not found'}), 404
+    if trow['status'] != 'playing':
+        conn.close()
+        return jsonify({'error': 'This night has already ended'}), 400
+    board = _night_overview(conn, trow)['leaderboard']
+    top = next((row for row in board if row['races']), None)
+    winner = top['player'] if top else ''
+    conn.execute("UPDATE tournaments SET status = 'complete', champion = ? "
+                 'WHERE id = ?', (winner, night_id))
+    conn.commit()
+    conn.close()
+    return jsonify({'success': True, 'winner': winner})
+
+
+@app.route('/nights/<int:night_id>/resume', methods=['POST'])
+@require_admin
+def night_resume(night_id):
+    """One more round after all: reopen an ended night."""
+    conn = get_db()
+    trow = _get_night(conn, night_id)
+    if not trow:
+        conn.close()
+        return jsonify({'error': 'Night not found'}), 404
+    if trow['status'] != 'complete':
+        conn.close()
+        return jsonify({'error': 'This night is still going'}), 400
+    conn.execute("UPDATE tournaments SET status = 'playing', champion = '' "
+                 'WHERE id = ?', (night_id,))
     conn.commit()
     conn.close()
     return jsonify({'success': True})
@@ -1805,7 +2338,21 @@ def _switch_targets(conn, trow, current=None):
     capturing right now (planner.capture_target), shaped like a
     /api/capture/sessions entry so the watcher treats it as one:
     {switch: session-dict or None}."""
-    target   = trow['races_per_heat']
+    target = trow['races_per_heat']
+    if _is_night(trow):
+        # A casual night: the table seated on each Switch this round.
+        rounds  = _night_rounds(conn, trow['id'])
+        current = rounds[max(rounds)] if rounds else []
+        if trow['status'] != 'playing':
+            current = []
+        rows   = {s['id']: s for s in current}
+        tables = [_tournament_session_block(conn, s, target) for s in current]
+        out = {}
+        for switch in range(1, trow['switches'] + 1):
+            table = planner.rotation_capture_target(tables, switch)
+            out[switch] = (_target_payload(rows[table['session_id']], table)
+                           if table else None)
+        return out
     children = _tournament_children(conn, trow['id'])
     rows     = {s['id']: s for s in children}
     blocks   = [_tournament_session_block(conn, s, target) for s in children]
@@ -1816,23 +2363,30 @@ def _switch_targets(conn, trow, current=None):
         heat = planner.capture_target(
             trow['status'], groups, finals[0] if finals else None, switch,
             current=current)
-        if heat is None:
-            out[switch] = None
-            continue
-        sess    = rows[heat['session_id']]
-        players = heat['players']
-        out[switch] = {
-            'id': sess['id'], 'name': sess['name'],
-            'title': ('GRAND FINAL' if sess['stage'] == 'final'
-                      else f"GROUP {sess['group_label']}"),
-            'players': players,
-            'player_numbers': {name: i for i, name in enumerate(players, 1)},
-            'characters': json.loads(sess['characters'] or '{}'),
-            'race_count': heat['race_count'],
-            'pending_count': heat['pending_count'],
-            'races_target': heat['races_target'],
-        }
+        out[switch] = (_target_payload(rows[heat['session_id']], heat)
+                       if heat else None)
     return out
+
+
+def _target_payload(sess, heat):
+    """One heat (a group, the final, or a round's table) shaped like a
+    /api/capture/sessions entry."""
+    players = heat['players']
+    if sess['stage'] == 'final':
+        title = 'GRAND FINAL'
+    elif sess['stage'] == 'round':
+        title = f"ROUND {sess['round_num']}"
+    else:
+        title = f"GROUP {sess['group_label']}"
+    return {
+        'id': sess['id'], 'name': sess['name'], 'title': title,
+        'players': players,
+        'player_numbers': {name: i for i, name in enumerate(players, 1)},
+        'characters': json.loads(sess['characters'] or '{}'),
+        'race_count': heat['race_count'],
+        'pending_count': heat['pending_count'],
+        'races_target': heat['races_target'],
+    }
 
 
 @app.route('/api/capture/targets', methods=['GET'])
@@ -1867,9 +2421,12 @@ def capture_sessions():
     colour (player order = in-game P1-P4), and the legacy character map
     used by the cloud reader backends."""
     conn = get_db()
+    # A casual night makes a session per table per round; a watcher
+    # follows its Switch through those (see /api/capture/targets), so
+    # they stay out of this list.
     rows = conn.execute(
         'SELECT id, name, players, characters, created_at FROM sessions '
-        'ORDER BY created_at DESC'
+        "WHERE stage != 'round' ORDER BY created_at DESC"
     ).fetchall()
     conn.close()
     sessions = []
@@ -2234,19 +2791,37 @@ def export_all_csv():
 @require_auth
 def stats():
     conn          = get_db()
+    # A casual night's per-table sessions are summed up as one night
+    # below instead of flooding the session breakdown.
     sessions_list = conn.execute("""
         SELECT s.*, COUNT(r.id) as race_count
         FROM sessions s
         LEFT JOIN races r ON r.session_id = s.id AND r.status = 'confirmed'
+        WHERE s.stage != 'round'
         GROUP BY s.id
         ORDER BY s.created_at DESC
     """).fetchall()
     all_races = conn.execute(
         "SELECT * FROM races WHERE status = 'confirmed' "
         "ORDER BY session_id, race_num").fetchall()
-    trows = conn.execute(
-        'SELECT id, name, status, champion, created_at FROM tournaments '
-        'ORDER BY created_at DESC').fetchall()
+    every = conn.execute(
+        'SELECT * FROM tournaments ORDER BY created_at DESC, id DESC'
+    ).fetchall()
+    trows = [t for t in every if not _is_night(t)]
+    nights_list = []
+    for t in every:
+        if not _is_night(t):
+            continue
+        o = _night_overview(conn, t)
+        top = next((r for r in o['leaderboard'] if r['races']), None)
+        nights_list.append({
+            'id': t['id'], 'name': t['name'], 'status': t['status'],
+            'date': (t['created_at'] or '')[:10], 'round': o['round'],
+            'races': o['total_races'], 'ranking': t['ranking'],
+            'leader': top['player'] if top else '',
+            'leader_score': (top['avg_points'] if t['ranking'] == 'average'
+                             else top['points']) if top else None,
+        })
     conn.close()
 
     all_standings = calculate_standings(all_races)
@@ -2298,7 +2873,8 @@ def stats():
                            course_records=records_list,
                            top_tracks=top_tracks,
                            tournaments_list=tournaments_list,
-                           total_sessions=len(sessions_list),
+                           nights_list=nights_list,
+                           total_sessions=len(sessions_list) + len(nights_list),
                            total_races=len(all_races))
 
 
@@ -2312,8 +2888,11 @@ def player_stats(player_name):
     all_sessions = conn.execute('SELECT * FROM sessions').fetchall()
     title_rows = conn.execute(
         "SELECT name, created_at FROM tournaments WHERE status = 'complete' "
-        'AND lower(champion) = ? ORDER BY created_at DESC',
-        (player_name.lower(),)).fetchall()
+        "AND kind = 'tournament' AND lower(champion) = ? "
+        'ORDER BY created_at DESC', (player_name.lower(),)).fetchall()
+    night_rows = {t['id']: t for t in conn.execute(
+        "SELECT id, name, created_at FROM tournaments "
+        "WHERE kind = 'rotation'").fetchall()}
     conn.close()
 
     pk             = player_name.lower()
@@ -2447,12 +3026,24 @@ def player_stats(player_name):
     session_history = {}
     for r in player_races:
         sid = r['session_id']
+        s   = session_map.get(sid, {})
+        # Every table of a casual night counts as the one night.
+        night = (night_rows.get(s.get('tournament_id'))
+                 if s.get('stage') == 'round' else None)
+        if night:
+            sid = f"night-{night['id']}"
         if sid not in session_history:
-            s = session_map.get(sid, {})
             session_history[sid] = {
-                'session_id': sid,
-                'name':       s.get('name', f'Session {sid}'),
-                'created_at': s.get('created_at', ''),
+                'session_id': r['session_id'],
+                'name':       (night['name'] if night
+                               else s.get('name', f'Session {sid}')),
+                'created_at': (night['created_at'] if night
+                               else s.get('created_at', '')),
+                'url':        (url_for('night_detail', night_id=night['id'])
+                               if night else
+                               url_for('session_detail',
+                                       session_id=r['session_id'])),
+                'night':      bool(night),
                 'races': 0, 'points': 0, 'wins': 0, 'positions': [],
             }
         session_history[sid]['races']  += 1
