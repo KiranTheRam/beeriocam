@@ -160,14 +160,25 @@ function _bSub(block) {
     : `<span class="b-sub">${block.race_count}/${block.races_target} RACES</span>`;
 }
 
+// A group's box in the bracket shows only who is going through right
+// now (plus anyone tied with them at the cut line). The full table is
+// in the group standings below; repeating it here made the page twice
+// as long.
 function _bBoxGroup(g) {
-  const rows = groupRows(g).map((r, i) => {
-    const adv = i < g.advance_slots ? ' adv' : '';
-    const tie = g.tie && (i === g.advance_slots - 1 || i === g.advance_slots)
-      ? ' ⚠' : '';
-    return `<div class="b-row${adv}">${pdotc(g.player_colors[r.player])}` +
-           `${esc(r.player)}<span class="pts">${r.points}${tie}</span></div>`;
-  }).join('');
+  let rows;
+  if (!g.race_count) {
+    rows = `<div class="b-row tbd">${g.players.length} players` +
+           `<span class="pts">NOT STARTED</span></div>`;
+  } else {
+    const show = g.advance_slots + (g.tie ? 1 : 0);
+    rows = groupRows(g).slice(0, show).map((r, i) => {
+      const adv = i < g.advance_slots ? ' adv' : '';
+      const tie = g.tie && (i === g.advance_slots - 1 || i === g.advance_slots)
+        ? ' ⚠' : '';
+      return `<div class="b-row${adv}">${pdotc(g.player_colors[r.player])}` +
+             `${esc(r.player)}<span class="pts">${r.points}${tie}</span></div>`;
+    }).join('');
+  }
   return `<div class="b-box"><div class="b-head"><span>GROUP ${esc(g.label)}` +
          `</span>${_bSub(g)}</div>${rows}</div>`;
 }
@@ -282,7 +293,9 @@ function renderChampionBanner(o) {
 
 // ── Group / final panels (full standings tables) ─────────────
 function _panelRows(block, opts) {
-  const slots = block.advance_slots || 0;
+  // Nobody is "going through" before a group has raced: the order is
+  // just the seating until then.
+  const slots = block.race_count ? (block.advance_slots || 0) : 0;
   return groupRows(block).map((r, i) => {
     const rank = i + 1;
     const cls  = [];

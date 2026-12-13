@@ -2,7 +2,9 @@
 {% block title %}🏎️ {{ player_name }} – Beerio Kart Pro{% endblock %}
 
 {% block nav_actions %}
-  <a href="{{ url_for('stats') }}" class="btn btn-blue btn-nav">← STATS</a>
+  <a href="{{ url_for('stats') }}" class="btn btn-blue btn-nav" title="Back to stats">
+    <span class="nav-ico">📊</span><span class="nav-label">← STATS</span>
+  </a>
 {% endblock %}
 {% block nav_stats %}{% endblock %}
 

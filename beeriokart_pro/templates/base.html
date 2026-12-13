@@ -18,11 +18,11 @@
       </a>
       <div class="nav-actions">
         {% block nav_actions %}{% endblock %}
-        {% block nav_stats %}<a href="{{ url_for('stats') }}" class="btn btn-blue btn-nav">STATS</a>{% endblock %}
+        {% block nav_stats %}<a href="{{ url_for('stats') }}" class="btn btn-blue btn-nav" title="Stats"><span class="nav-ico">📊</span><span class="nav-label">STATS</span></a>{% endblock %}
         {% if user_role == 'admin' %}
-        <button class="btn btn-yellow btn-nav" onclick="openCaptureModal()">SETTINGS</button>
+        <button class="btn btn-yellow btn-nav" onclick="openCaptureModal()" title="Settings"><span class="nav-ico">⚙️</span><span class="nav-label">SETTINGS</span></button>
         {% endif %}
-        <a href="{{ url_for('logout') }}" class="btn btn-gray btn-nav">LOGOUT</a>
+        <a href="{{ url_for('logout') }}" class="btn btn-gray btn-nav" title="Log out"><span class="nav-ico">🚪</span><span class="nav-label">LOGOUT</span></a>
       </div>
     </div>
   </nav>

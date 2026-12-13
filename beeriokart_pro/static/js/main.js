@@ -13,6 +13,8 @@ const STATE = {
   pendingDeleteId: null,
   deleteType:      'race',   // 'race' | 'session' | 'tournament'
   editingRaceId:   null,     // confirmed race being fixed in the modal
+  raceOrder:       [],       // race form: [{name, pos, dq}] in finishing order
+  raceOrderCustom: false,    // a place number was typed in by hand
   nextRaceNum:     1,
   editingPendingId: null,    // race id when the modal is confirming a capture
   playerColors:    {},       // name -> results-screen colour (from the server)
@@ -322,6 +324,21 @@ function selectTrack(slug, name, game, imgSrc) {
   }
 }
 
+// ── New Game chooser (index page) ─────────────────────────────
+// One button on the home page; this asks which kind of night it is
+// and hands over to that kind's own form.
+function openNewGameModal() {
+  document.getElementById('newGameModal')?.classList.add('active');
+}
+function closeNewGameModal() {
+  document.getElementById('newGameModal')?.classList.remove('active');
+}
+function startNewGame(kind) {
+  closeNewGameModal();
+  if (kind === 'session') openNewSessionModal();
+  else openNewTournamentModal(kind);
+}
+
 // ── New Session Modal ─────────────────────────────────────────
 function initNewSessionModal() {
   // Build initial player inputs (2 by default)
@@ -515,7 +532,8 @@ async function submitRename() {
         ? `[data-session-id="${id}"]` : `[data-tournament-id="${id}"]`);
       if (card) {
         const nameEl = card.querySelector('.session-name');
-        if (nameEl) nameEl.textContent = `${type === 'night' ? '🍻' : '🏆'} ${name}`;
+        const icon = { night: '🍻', tournament: '🏆' }[type] || '🎮';
+        if (nameEl) nameEl.textContent = `${icon} ${name}`;
         card.dataset.sessionName = name.toLowerCase();
       }
       closeRenameModal();
@@ -1104,17 +1122,14 @@ function openRaceModal() {
   closeDropdown();
   document.getElementById('trackPreviewPanel')?.classList.remove('visible');
 
-  for (let i = 1; i <= 8; i++) {
-    const sel = document.getElementById(`place${i}`);
-    if (sel) sel.value = '';
-  }
   const penInput = document.getElementById('penaltiesInput');
   if (penInput) penInput.value = '';
   const newPlayerInput = document.getElementById('newPlayerInput');
   if (newPlayerInput) newPlayerInput.value = '';
+  const addRow = document.getElementById('orderAddRow');
+  if (addRow) addRow.style.display = 'none';
 
-  rebuildPlayerSelects();
-  rebuildDqCheckboxes();
+  clearRaceOrder();
 
   document.getElementById('raceModal')?.classList.add('active');
   setTimeout(() => trackSearch?.focus(), 50);
@@ -1126,84 +1141,144 @@ function closeRaceModal() {
   document.getElementById('raceModal')?.classList.remove('active');
 }
 
-// Rebuild <select> elements for each place position
-function rebuildPlayerSelects() {
-  const currentValues = [];
-  for (let i = 1; i <= 8; i++) {
-    const sel = document.getElementById(`place${i}`);
-    currentValues.push(sel ? sel.value : '');
-  }
+// ── Finishing order picker ────────────────────────────────────
+// The race form's order is a list the admin builds by tapping names:
+// STATE.raceOrder = [{name, pos, dq}]. Places count up from 1st by
+// themselves; a place number can be typed over for a race against
+// CPUs (a human finishing 7th), which is also why the list is not
+// limited to eight.
+const MAX_PLACE = 24;
 
-  for (let i = 1; i <= 8; i++) {
-    const sel = document.getElementById(`place${i}`);
-    if (!sel) continue;
-
-    const current = currentValues[i - 1];
-    sel.innerHTML = '<option value="">not set</option>';
-
-    STATE.players.forEach(player => {
-      const opt = document.createElement('option');
-      opt.value       = player;
-      opt.textContent = player;
-      // Disable if already selected in another position
-      const usedElsewhere = currentValues.some(
-        (v, idx) => idx !== (i - 1) && v === player
-      );
-      if (usedElsewhere) opt.disabled = true;
-      if (player === current) opt.selected = true;
-      sel.appendChild(opt);
-    });
-  }
-}
-
-function rebuildDqCheckboxes() {
-  const container = document.getElementById('dqCheckboxes');
-  if (!container) return;
-
-  const selected  = getSelectedPlayers();
-  const allPlayers = [...new Set([...STATE.players, ...selected])].filter(Boolean);
-
-  if (allPlayers.length === 0) {
-    container.innerHTML = '<span class="dq-empty-msg">Select players above first</span>';
-    return;
-  }
-
-  const checked = new Set(
-    [...container.querySelectorAll('input[type=checkbox]:checked')].map(cb => cb.value)
-  );
-
-  container.innerHTML = '';
-  allPlayers.forEach(player => {
-    const label = document.createElement('label');
-    label.className = 'dq-check-label';
-
-    const cb    = document.createElement('input');
-    cb.type     = 'checkbox';
-    cb.name     = 'dq';
-    cb.value    = player;
-    cb.checked  = checked.has(player);
-
-    label.appendChild(cb);
-    label.appendChild(document.createTextNode(player));
-    container.appendChild(label);
-  });
+function ordinalLabel(n) {
+  const tens = n % 100;
+  const suffix = (tens >= 11 && tens <= 13) ? 'th'
+               : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th');
+  return `${n}${suffix}`;
 }
 
 function getSelectedPlayers() {
-  const players = [];
-  for (let i = 1; i <= 8; i++) {
-    const sel = document.getElementById(`place${i}`);
-    if (sel && sel.value) players.push(sel.value);
-  }
-  return players;
+  return (STATE.raceOrder || []).map(e => e.name);
 }
 
-// Update selects + DQ checkboxes when any select changes
-document.addEventListener('change', e => {
-  if (e.target.id?.startsWith('place')) {
-    rebuildPlayerSelects();
-    rebuildDqCheckboxes();
+function _sortRaceOrder() {
+  STATE.raceOrder.sort((a, b) => a.pos - b.pos);
+}
+
+function addToRaceOrder(name) {
+  const order = STATE.raceOrder || (STATE.raceOrder = []);
+  if (order.some(e => e.name === name)) return;
+  let pos = order.reduce((top, e) => Math.max(top, e.pos), 0) + 1;
+  if (pos > MAX_PLACE) {
+    // The bottom is taken: use the first free place instead.
+    const used = new Set(order.map(e => e.pos));
+    pos = 1;
+    while (used.has(pos) && pos < MAX_PLACE) pos++;
   }
+  order.push({ name, pos, dq: false });
+  _sortRaceOrder();
+  renderRaceOrder();
+}
+
+function removeFromRaceOrder(index) {
+  STATE.raceOrder.splice(index, 1);
+  // Until a place has been typed in by hand the list stays 1st, 2nd,
+  // 3rd...; after that the admin's numbers are left alone.
+  if (!STATE.raceOrderCustom) STATE.raceOrder.forEach((e, i) => { e.pos = i + 1; });
+  renderRaceOrder();
+}
+
+function setRacePos(index, value) {
+  const entry = STATE.raceOrder[index];
+  const pos = parseInt(value, 10);
+  if (!entry) return;
+  if (pos >= 1 && pos <= MAX_PLACE) {
+    entry.pos = pos;
+    STATE.raceOrderCustom = true;
+    _sortRaceOrder();
+  }
+  renderRaceOrder();
+}
+
+function clearRaceOrder() {
+  STATE.raceOrder = [];
+  STATE.raceOrderCustom = false;
+  renderRaceOrder();
+}
+
+function renderRaceOrder() {
+  const list = document.getElementById('orderList');
+  const pool = document.getElementById('orderPool');
+  if (!list || !pool) return;
+  const order = STATE.raceOrder || (STATE.raceOrder = []);
+
+  const clash = new Set();
+  order.forEach((e, i) => {
+    if (order.some((o, j) => j !== i && o.pos === e.pos)) clash.add(e.pos);
+  });
+  list.innerHTML = order.map((e, i) => {
+    const medal = e.pos <= 3 ? ['gold', 'silver', 'bronze'][e.pos - 1] : '';
+    return `<div class="order-row${e.dq ? ' dq' : ''}${clash.has(e.pos) ? ' clash' : ''}" data-index="${i}">` +
+      `<label class="order-place ${medal}" title="Place (type over it for a race against CPUs)">` +
+      `<input type="number" class="order-pos" min="1" max="${MAX_PLACE}" value="${e.pos}" inputmode="numeric">` +
+      `<span>${ordinalLabel(e.pos).replace(/^\d+/, '')}</span></label>` +
+      `<span class="order-name">${pdotHTML(e.name)}${esc(e.name)}</span>` +
+      `<button type="button" class="order-dq" data-act="dq" aria-pressed="${e.dq}" ` +
+      `title="Disqualified: scores zero for this race">DQ</button>` +
+      `<button type="button" class="order-x" data-act="remove" title="Take out of the order">✕</button></div>`;
+  }).join('') || '<div class="order-empty">Nobody placed yet.</div>';
+
+  const placed = new Set(order.map(e => e.name.toLowerCase()));
+  const waiting = STATE.players.filter(p => !placed.has(p.toLowerCase()));
+  pool.innerHTML = waiting.map(p =>
+    `<button type="button" class="order-chip" data-name="${esc(p)}">${pdotHTML(p)}${esc(p)}</button>`
+  ).join('') +
+    '<button type="button" class="order-chip ghost" data-act="add-player">＋ SOMEONE ELSE</button>';
+
+  const hint = document.getElementById('orderPoolHint');
+  if (hint) {
+    hint.textContent = clash.size
+      ? 'Two players share a place. Fix the numbers.'
+      : !order.length ? 'Tap players in the order they finished.'
+      : waiting.length ? `Next: tap who finished ${ordinalLabel(
+          Math.min(MAX_PLACE, order.reduce((t, e) => Math.max(t, e.pos), 0) + 1))}.`
+      : 'Everyone is placed.';
+    hint.classList.toggle('plan-error', clash.size > 0);
+  }
+  const clear = document.getElementById('orderClearBtn');
+  if (clear) clear.style.visibility = order.length ? '' : 'hidden';
+}
+
+// One set of listeners for the whole picker (rows are redrawn often).
+document.addEventListener('click', e => {
+  const chip = e.target.closest('#orderPool .order-chip');
+  if (chip) {
+    if (chip.dataset.act === 'add-player') {
+      const row = document.getElementById('orderAddRow');
+      if (row) {
+        row.style.display = row.style.display === 'none' ? '' : 'none';
+        if (row.style.display !== 'none') document.getElementById('newPlayerInput')?.focus();
+      }
+    } else {
+      addToRaceOrder(chip.dataset.name);
+    }
+    return;
+  }
+  const btn = e.target.closest('#orderList [data-act]');
+  if (!btn) return;
+  const index = parseInt(btn.closest('.order-row').dataset.index, 10);
+  if (btn.dataset.act === 'remove') {
+    removeFromRaceOrder(index);
+  } else if (btn.dataset.act === 'dq') {
+    STATE.raceOrder[index].dq = !STATE.raceOrder[index].dq;
+    renderRaceOrder();
+  }
+});
+document.addEventListener('change', e => {
+  if (!e.target.matches('#orderList .order-pos')) return;
+  setRacePos(parseInt(e.target.closest('.order-row').dataset.index, 10), e.target.value);
+});
+document.addEventListener('focusin', e => {
+  if (e.target.matches('#orderList .order-pos')) e.target.select();
 });
 
 // ── Add player to session mid-race ───────────────────────────
@@ -1227,8 +1302,9 @@ async function addPlayerToSession() {
     });
     STATE.players.push(name);
     if (input) input.value = '';
-    rebuildPlayerSelects();
-    rebuildDqCheckboxes();
+    const addRow = document.getElementById('orderAddRow');
+    if (addRow) addRow.style.display = 'none';
+    addToRaceOrder(name);     // they were typed in to be placed
 
     // Update player count display
     const pcEl = document.getElementById('playerCount');
@@ -1246,26 +1322,21 @@ async function saveRace() {
     return;
   }
 
-  const places  = {};
-  const suffixes = ['st','nd','rd','th','th','th','th','th'];
-  let hasPlayer  = false;
-
-  for (let i = 1; i <= 8; i++) {
-    const sel = document.getElementById(`place${i}`);
-    const val = sel ? sel.value.trim() : '';
-    if (val) {
-      places[`${i}${suffixes[i-1]}`] = val;
-      hasPlayer = true;
-    }
-  }
-
-  if (!hasPlayer) {
-    showToast('error', 'Select at least one player in the finishing order!');
+  const order  = STATE.raceOrder || [];
+  const places = {};
+  if (!order.length) {
+    showToast('error', 'Tap the players in the order they finished!');
     return;
   }
-
-  const dqs = [...document.querySelectorAll('#dqCheckboxes input[type=checkbox]:checked')]
-    .map(cb => cb.value);
+  for (const entry of order) {
+    const key = ordinalLabel(entry.pos);
+    if (places[key]) {
+      showToast('error', `${places[key]} and ${entry.name} are both ${key}`);
+      return;
+    }
+    places[key] = entry.name;
+  }
+  const dqs = order.filter(e => e.dq).map(e => e.name);
 
   const penaltyRaw = document.getElementById('penaltiesInput')?.value.trim() || '';
   const penalties  = {};
@@ -1356,27 +1427,17 @@ function fillRaceModal({ title, button, places, dqs, pens, trackSlug, trackName 
   const newPlayerInput = document.getElementById('newPlayerInput');
   if (newPlayerInput) newPlayerInput.value = '';
 
-  // Pre-fill the finishing-order selects (positions 1–8)
-  for (let i = 1; i <= 8; i++) {
-    const sel = document.getElementById(`place${i}`);
-    if (sel) sel.value = '';
-  }
-  rebuildPlayerSelects();
-  Object.entries(places).forEach(([pos, name]) => {
-    const n = parseInt(pos, 10);
-    if (n >= 1 && n <= 8) {
-      const sel = document.getElementById(`place${n}`);
-      if (sel) sel.value = name;
-    }
-  });
-  rebuildPlayerSelects();
-  rebuildDqCheckboxes();
+  // Load the finishing order. Places that are not simply 1st, 2nd,
+  // 3rd... (a race against CPUs) are kept exactly as recorded.
+  STATE.raceOrder = Object.entries(places)
+    .map(([pos, name]) => ({ name, pos: parseInt(pos, 10) || 0, dq: dqs.includes(name) }))
+    .filter(e => e.name && e.pos >= 1)
+    .sort((a, b) => a.pos - b.pos);
+  STATE.raceOrderCustom = STATE.raceOrder.some((e, i) => e.pos !== i + 1);
+  const addRow = document.getElementById('orderAddRow');
+  if (addRow) addRow.style.display = 'none';
+  renderRaceOrder();
 
-  if (dqs.length) {
-    document.querySelectorAll('#dqCheckboxes input[type=checkbox]').forEach(cb => {
-      if (dqs.includes(cb.value)) cb.checked = true;
-    });
-  }
   if (penInput) {
     penInput.value = Object.entries(pens).map(([k, v]) => `${k}: ${v}`).join(', ');
   }
@@ -1432,10 +1493,6 @@ async function editRace(raceId) {
     return;
   }
   const results = race.results || {};
-  if (Object.keys(results.places || {}).some(pos => parseInt(pos, 10) > 8)) {
-    showToast('error', 'This race has finishers past 8th, which this form cannot hold');
-    return;
-  }
   STATE.editingPendingId = null;
   STATE.editingRaceId    = raceId;
   fillRaceModal({
@@ -2358,11 +2415,15 @@ window.openRaceModal          = openRaceModal;
 window.closeRaceModal         = closeRaceModal;
 window.saveRace               = saveRace;
 window.openNewSessionModal    = openNewSessionModal;
+window.openNewGameModal       = openNewGameModal;
+window.closeNewGameModal      = closeNewGameModal;
+window.startNewGame           = startNewGame;
 window.closeNewSessionModal   = closeNewSessionModal;
 window.submitNewSession       = submitNewSession;
 window.addPlayerInput         = addPlayerInput;
 window.removePlayerInput      = removePlayerInput;
 window.addPlayerToSession     = addPlayerToSession;
+window.clearRaceOrder         = clearRaceOrder;
 window.confirmDelete          = confirmDelete;
 window.closeConfirm           = closeConfirm;
 window.executeDelete          = executeDelete;
