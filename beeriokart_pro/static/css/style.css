@@ -624,6 +624,15 @@ img { max-width: 100%; }
   white-space: nowrap;
 }
 .chip-dq { color: var(--red); border-color: rgba(255, 59, 59, .5); }
+.legend-box { margin-top: 12px; }
+.legend-box summary {
+  font-family: var(--label-font); font-size: 11.5px; font-weight: 800;
+  letter-spacing: .05em; color: var(--mut); cursor: pointer; padding: 6px 2px;
+}
+.legend-box summary:hover { color: var(--ink); }
+.legend-box .legend { margin-top: 6px; }
+/* "Nothing here" in a coloured column (no wins, no DQs) stays quiet. */
+.none { color: #4d5580; font-weight: 400; }
 
 /* ── Fastest lap callout ────────────────────────────────── */
 .fastlap {

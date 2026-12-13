@@ -1789,7 +1789,9 @@ function renderDrunkCurve(curve) {
   };
 
   // ── scales ──
-  const W = 460, H = 210, padL = 44, padR = 76, padT = 12, padB = 26;
+  // Drawn 400 wide and shown about 300 wide in the sidebar, so text
+  // set at 13 lands near 10px on screen (it was 10, which landed at 6).
+  const W = 400, H = 230, padL = 52, padR = 86, padT = 12, padB = 30;
   const plotW = W - padL - padR, plotH = H - padT - padB;
   const all  = series.flatMap(s => s.points);
   const xmin = Math.min(...all.map(p => p.race));
@@ -1809,13 +1811,13 @@ function renderDrunkCurve(curve) {
   for (let v = lo; v <= hi + 1e-9; v += step) {
     parts.push(`<line x1="${padL}" y1="${Y(v)}" x2="${W - padR}" y2="${Y(v)}"
       stroke="var(--line)" stroke-width="1"/>`);
-    parts.push(`<text x="${padL - 7}" y="${Y(v) + 3.5}" text-anchor="end"
-      font-size="10" fill="var(--mut)">${fmtLapSecs(v)}</text>`);
+    parts.push(`<text x="${padL - 7}" y="${Y(v) + 4.5}" text-anchor="end"
+      font-size="13" fill="var(--mut)">${fmtLapSecs(v)}</text>`);
   }
   const xstep = Math.max(1, Math.ceil((xmax - xmin) / 7));
   for (let r = xmin; r <= xmax; r += xstep) {
     parts.push(`<text x="${X(r)}" y="${H - 8}" text-anchor="middle"
-      font-size="10" fill="var(--mut)">R${r}</text>`);
+      font-size="13" fill="var(--mut)">R${r}</text>`);
   }
 
   // ── lines, markers, end labels ──
@@ -1839,7 +1841,7 @@ function renderDrunkCurve(curve) {
     if (!placedLabels.some(prev => Math.abs(prev - ly) < 12)) {
       placedLabels.push(ly);
       const short = s.player.length > 8 ? s.player.slice(0, 7) + '…' : s.player;
-      parts.push(`<text x="${X(last.race) + 9}" y="${ly}" font-size="10"
+      parts.push(`<text x="${X(last.race) + 9}" y="${ly}" font-size="13"
         font-weight="800" fill="var(--mut)">${esc(short)}</text>`);
     }
   });
@@ -2395,8 +2397,8 @@ function updateStandings(standings) {
         ${rank <= 3 ? `<span>${medals[rank - 1] || ''}</span>` : ''}
       </td>
       <td class="points-cell"><span class="pts-value">${Number.isFinite(from) ? from : s.points}</span> <span class="pts-label">PTS</span></td>
-      <td class="wins-cell">${s.wins} 🏆</td>
-      <td class="dqs-cell">${s.dqs > 0 ? `${s.dqs} 🚫` : '-'}</td>
+      <td class="wins-cell">${s.wins > 0 ? `${s.wins} 🏆` : '<span class="none">-</span>'}</td>
+      <td class="dqs-cell">${s.dqs > 0 ? `${s.dqs} 🚫` : '<span class="none">-</span>'}</td>
     `;
     tbody.appendChild(tr);
 

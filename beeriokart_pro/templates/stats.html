@@ -56,12 +56,12 @@
             {% if rank <= 3 %}<span class="hide-sm">{{ medals[rank-1] }}</span>{% endif %}
           </td>
           <td class="points-cell">{{ stats.points }} <span class="pts-label hide-sm">PTS</span></td>
-          <td class="wins-cell">{{ stats.wins }}<span class="hide-sm"> 🏆</span></td>
-          <td class="points-cell">{{ stats.titles ~ ' 👑' if stats.titles else '-' }}</td>
+          <td class="wins-cell">{% if stats.wins > 0 %}{{ stats.wins }}<span class="hide-sm"> 🏆</span>{% else %}<span class="none">-</span>{% endif %}</td>
+          <td class="points-cell">{% if stats.titles %}{{ stats.titles }} 👑{% else %}<span class="none">-</span>{% endif %}</td>
           <td class="mut-cell hide-sm">{{ stats.avg_position if stats.avg_position else '-' }}</td>
           <td class="mut-cell">{{ stats.races }}</td>
-          <td class="dqs-cell hide-sm">{{ stats.dqs ~ ' 🚫' if stats.dqs > 0 else '-' }}</td>
-          <td class="pens-cell hide-sm">{{ stats.penalties ~ ' 🍺' if stats.penalties > 0 else '-' }}</td>
+          <td class="dqs-cell hide-sm">{% if stats.dqs > 0 %}{{ stats.dqs }} 🚫{% else %}<span class="none">-</span>{% endif %}</td>
+          <td class="pens-cell hide-sm">{% if stats.penalties > 0 %}{{ stats.penalties }} 🍺{% else %}<span class="none">-</span>{% endif %}</td>
         </tr>
       {% endfor %}
     </tbody>
@@ -94,7 +94,7 @@
       {% for t in tournaments_list %}
         <tr class="{{ 'row-first' if loop.index == 1 else '' }}">
           <td>🏆 {{ t.name }}</td>
-          <td class="mut-cell hide-sm">{{ t.date }}</td>
+          <td class="mut-cell hide-sm">{{ t.date | nice_date }}</td>
           <td class="player-name">
             {% if t.status == 'complete' and t.champion %}
               👑 <a href="{{ url_for('player_stats', player_name=t.champion) }}"
@@ -137,7 +137,7 @@
       {% for n in nights_list %}
         <tr class="{{ 'row-first' if loop.index == 1 else '' }}">
           <td>🍻 {{ n.name }}</td>
-          <td class="mut-cell hide-sm">{{ n.date }}</td>
+          <td class="mut-cell hide-sm">{{ n.date | nice_date }}</td>
           <td class="num hide-sm">{{ n.races }}</td>
           <td class="player-name">
             {% if n.leader %}
@@ -250,7 +250,7 @@
       <div>
         <div class="session-name">🎮 {{ s.name }}</div>
         <div class="session-meta">
-          {{ s.created_at[:10] }} &nbsp;·&nbsp; {{ s.race_count }} race{{ 's' if s.race_count != 1 else '' }}
+          {{ s.created_at | nice_date }} &nbsp;·&nbsp; {{ s.race_count }} race{{ 's' if s.race_count != 1 else '' }}
         </div>
       </div>
       {% if user_role == 'admin' %}

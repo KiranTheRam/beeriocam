@@ -919,3 +919,48 @@ def test_race_form_and_home_page_markup(client):
         assert f"startNewGame('{kind}')" in home
     # Plain sessions are not tournaments: no trophy on their cards.
     assert '🎮 Night' in home and '🏆 Night' not in home
+
+
+# ── Small polish ──────────────────────────────────────────────
+def test_dates_read_like_dates():
+    from datetime import datetime
+    year = datetime.now().year
+    assert beerio.nice_date(f'{year}-12-13 19:04:11') == 'Dec 13'
+    assert beerio.nice_date(f'{year}-01-05') == 'Jan 5'
+    assert beerio.nice_date('2019-07-04 10:00:00') == 'Jul 4, 2019'
+    assert beerio.nice_date('') == '' and beerio.nice_date(None) == ''
+    assert beerio.nice_date('soon') == 'soon'
+
+
+def test_points_legend_stops_where_the_session_does(client):
+    assert [p for p, _ in beerio.points_legend(4)] == \
+        ['1st', '2nd', '3rd', '4th']
+    assert beerio.points_legend(6)[-1] == ('6th', 6)
+    assert beerio.points_legend()[-1] == ('20th–24th', 1)
+
+    login(client)
+    sid = make_session(client, players=('Ann', 'Ben', 'Cal'))
+    page = client.get(f'/sessions/{sid}').get_data(as_text=True)
+    assert '<details class="legend-box">' in page
+    assert '4th · 8' in page and '5th · 7' not in page
+    # A race against CPUs that recorded 7th widens it.
+    client.post(f'/sessions/{sid}/races', json={
+        'track_name': 'T', 'results': {'places': {'1st': 'Ann',
+                                                  '7th': 'Ben'}}})
+    page = client.get(f'/sessions/{sid}').get_data(as_text=True)
+    assert '6th–7th · 6' in page and '8th' not in page
+
+
+def test_tables_stay_quiet_about_nothing(client):
+    login(client)
+    sid = make_session(client, players=('Ann', 'Ben', 'Cal'))
+    add_race(client, sid, ['Ann', 'Ben', 'Cal'])
+    add_race(client, sid, ['Ann', 'Cal', 'Ben'])
+    page = client.get(f'/sessions/{sid}').get_data(as_text=True)
+    assert page.count('🏆</td>') == 1              # only the winner
+    assert '0 🏆' not in page
+    assert '0 🏆' not in client.get('/stats').get_data(as_text=True)
+
+    page = client.get('/players/Ann').get_data(as_text=True)
+    assert '>TIES<' not in page                    # nobody has tied
+    assert '4th' in page and '5th' not in page     # no rows of zeroes
