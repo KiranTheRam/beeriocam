@@ -352,7 +352,10 @@ def require_capture_token(f):
 
 @app.context_processor
 def inject_user():
-    return {'user_role': flask_session.get('user_role')}
+    return {'user_role': flask_session.get('user_role'),
+            # Track pictures for every template: the local route that
+            # falls back to a placeholder, so a thumbnail never breaks.
+            'track_image': track_image_path}
 
 
 @app.route('/login', methods=['GET', 'POST'])
@@ -1128,6 +1131,73 @@ def add_race(session_id):
     return jsonify({
         'success':   True,
         'race_num':  next_num,
+        'standings': _standings_json(standings),
+        'players':   existing_players,
+    })
+
+
+@app.route('/sessions/<int:session_id>/races/<int:race_id>', methods=['PATCH'])
+@require_admin
+def update_race(session_id, race_id):
+    """Fix a confirmed race in place: the track, the finishing order,
+    DQs and penalties. The race keeps its number, and any lap times
+    captured with it. (A captured race can also be reopened for a full
+    review against its frame; this is the only way to fix one that
+    was entered by hand.)"""
+    data       = request.get_json(silent=True) or {}
+    track_name = (data.get('track_name') or '').strip()
+    track_slug = (data.get('track_slug') or '').strip()
+    results    = data.get('results')
+
+    conn = get_db()
+    race = conn.execute(
+        'SELECT * FROM races WHERE id = ? AND session_id = ?',
+        (race_id, session_id)).fetchone()
+    if not race:
+        conn.close()
+        return jsonify({'error': 'Race not found'}), 404
+    if race['status'] != 'confirmed':
+        conn.close()
+        return jsonify({'error': 'This race is waiting for review. '
+                                 'Confirm it instead'}), 400
+    if not track_name:
+        conn.close()
+        return jsonify({'error': 'Track name is required'}), 400
+    if not isinstance(results, dict) or not results.get('places'):
+        conn.close()
+        return jsonify({'error': 'A finishing order is required'}), 400
+
+    conn.execute(
+        'UPDATE races SET track_name = ?, track_slug = ?, results = ? '
+        'WHERE id = ?',
+        (track_name, track_slug, json.dumps(results), race_id))
+
+    # Auto-add new players to the session's player list (same as add_race)
+    sess = conn.execute('SELECT players FROM sessions WHERE id = ?',
+                        (session_id,)).fetchone()
+    existing_players = json.loads(sess['players'] or '[]')
+    existing_lower   = {p.lower() for p in existing_players}
+    changed = False
+    for p in results.get('places', {}).values():
+        if p and p.strip() and p.strip().lower() not in existing_lower:
+            existing_players.append(p.strip())
+            existing_lower.add(p.strip().lower())
+            changed = True
+    if changed:
+        conn.execute('UPDATE sessions SET players = ? WHERE id = ?',
+                     (json.dumps(existing_players), session_id))
+    conn.commit()
+
+    races_raw = conn.execute(
+        "SELECT results FROM races WHERE session_id = ? "
+        "AND status = 'confirmed' ORDER BY race_num",
+        (session_id,)).fetchall()
+    standings = calculate_standings(races_raw,
+                                    canonical_players=existing_players)
+    conn.close()
+    return jsonify({
+        'success':   True,
+        'race_num':  race['race_num'],
         'standings': _standings_json(standings),
         'players':   existing_players,
     })
@@ -2791,13 +2861,14 @@ def export_all_csv():
 @require_auth
 def stats():
     conn          = get_db()
-    # A casual night's per-table sessions are summed up as one night
-    # below instead of flooding the session breakdown.
+    # The groups and final of a tournament, and the tables of a casual
+    # night, are that one event: each has its own section below instead
+    # of flooding the session breakdown and inflating the count.
     sessions_list = conn.execute("""
         SELECT s.*, COUNT(r.id) as race_count
         FROM sessions s
         LEFT JOIN races r ON r.session_id = s.id AND r.status = 'confirmed'
-        WHERE s.stage != 'round'
+        WHERE s.tournament_id IS NULL
         GROUP BY s.id
         ORDER BY s.created_at DESC
     """).fetchall()
@@ -2874,7 +2945,8 @@ def stats():
                            top_tracks=top_tracks,
                            tournaments_list=tournaments_list,
                            nights_list=nights_list,
-                           total_sessions=len(sessions_list) + len(nights_list),
+                           total_sessions=(len(sessions_list) + len(trows)
+                                           + len(nights_list)),
                            total_races=len(all_races))
 
 
@@ -2890,9 +2962,8 @@ def player_stats(player_name):
         "SELECT name, created_at FROM tournaments WHERE status = 'complete' "
         "AND kind = 'tournament' AND lower(champion) = ? "
         'ORDER BY created_at DESC', (player_name.lower(),)).fetchall()
-    night_rows = {t['id']: t for t in conn.execute(
-        "SELECT id, name, created_at FROM tournaments "
-        "WHERE kind = 'rotation'").fetchall()}
+    event_rows = {t['id']: t for t in conn.execute(
+        'SELECT id, name, kind, created_at FROM tournaments').fetchall()}
     conn.close()
 
     pk             = player_name.lower()
@@ -2946,7 +3017,8 @@ def player_stats(player_name):
     total_dqs        = sum(1 for r in player_races if r['dqed'])
     penalties        = sum(1 for r in player_races if r['penalized'])
     valid_positions  = [r['position'] for r in player_races if not r['dqed']]
-    avg_position     = round(sum(valid_positions) / len(valid_positions)) if valid_positions else None
+    avg_position     = (round(sum(valid_positions) / len(valid_positions), 1)
+                        if valid_positions else None)
     podiums          = sum(1 for p in valid_positions if p <= 3)
     podium_rate      = round(podiums / total_races * 100) if total_races else 0
     win_rate         = round(wins / total_races * 100) if total_races else 0
@@ -2973,15 +3045,26 @@ def player_stats(player_name):
 
     for info in track_stats.values():
         pos = info.pop('positions')
-        info['avg_position'] = round(sum(pos) / len(pos)) if pos else None
+        info['avg_position'] = (round(sum(pos) / len(pos), 2)
+                                if pos else None)
 
     qualified = [(n, i) for n, i in track_stats.items()
                  if i['races'] >= 2 and i['avg_position'] is not None]
     if not qualified:
         qualified = [(n, i) for n, i in track_stats.items() if i['avg_position'] is not None]
 
-    best_tracks  = sorted(qualified, key=lambda x:  x[1]['avg_position'])[:3]
-    worst_tracks = sorted(qualified, key=lambda x: -x[1]['avg_position'])[:3]
+    # Best first by average finish, more races breaking ties. A track
+    # is never both: the worst list only draws on what the best list
+    # left over, and only on tracks that really went worse than the
+    # last of the best.
+    ranked = sorted(qualified,
+                    key=lambda x: (x[1]['avg_position'], -x[1]['races']))
+    best_tracks  = ranked[:3]
+    worst_tracks = [t for t in reversed(ranked[3:])
+                    if t[1]['avg_position'] > best_tracks[-1][1]['avg_position']
+                    ][:3]
+    for _, info in ranked:
+        info['avg_position'] = round(info['avg_position'], 1)
 
     # ── Head-to-head ──
     h2h = {}
@@ -3027,23 +3110,30 @@ def player_stats(player_name):
     for r in player_races:
         sid = r['session_id']
         s   = session_map.get(sid, {})
-        # Every table of a casual night counts as the one night.
-        night = (night_rows.get(s.get('tournament_id'))
-                 if s.get('stage') == 'round' else None)
-        if night:
-            sid = f"night-{night['id']}"
+        # Every table of a casual night is the one night, and every
+        # group plus the final is the one tournament.
+        event = event_rows.get(s.get('tournament_id'))
+        if event:
+            sid = f"event-{event['id']}"
         if sid not in session_history:
+            night = bool(event) and event['kind'] == 'rotation'
+            if event:
+                link = (url_for('night_detail', night_id=event['id'])
+                        if night else
+                        url_for('tournament_detail',
+                                tournament_id=event['id']))
+            else:
+                link = url_for('session_detail', session_id=r['session_id'])
             session_history[sid] = {
                 'session_id': r['session_id'],
-                'name':       (night['name'] if night
+                'name':       (event['name'] if event
                                else s.get('name', f'Session {sid}')),
-                'created_at': (night['created_at'] if night
+                'created_at': (event['created_at'] if event
                                else s.get('created_at', '')),
-                'url':        (url_for('night_detail', night_id=night['id'])
-                               if night else
-                               url_for('session_detail',
-                                       session_id=r['session_id'])),
-                'night':      bool(night),
+                'url':        link,
+                # Viewers can open tournaments and nights, not sessions.
+                'public':     bool(event),
+                'icon':       ('🍻' if night else '🏆') if event else '',
                 'races': 0, 'points': 0, 'wins': 0, 'positions': [],
             }
         session_history[sid]['races']  += 1
@@ -3055,7 +3145,7 @@ def player_stats(player_name):
 
     for sh in session_history.values():
         pos = sh.pop('positions')
-        sh['avg_position'] = round(sum(pos) / len(pos)) if pos else None
+        sh['avg_position'] = round(sum(pos) / len(pos), 1) if pos else None
 
     session_history_list = sorted(session_history.values(),
                                   key=lambda x: x.get('created_at', ''), reverse=True)

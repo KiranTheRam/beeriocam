@@ -790,3 +790,113 @@ def test_watcher_follows_a_night(client):
     assert beat()['target'] is None
     assert client.get('/api/capture/targets',
                       headers=hdrs).get_json() == {'tournaments': []}
+
+
+# ── Fixing a confirmed race ───────────────────────────────────
+def test_edit_confirmed_race_in_place(client):
+    login(client)
+    sid = make_session(client, players=('Ann', 'Ben', 'Cal'))
+    add_race(client, sid, ['Ann', 'Ben', 'Cal'])
+    add_race(client, sid, ['Ben', 'Ann', 'Cal'])
+    races = client.get(f'/sessions/{sid}/data').get_json()['races']
+    rid = races[0]['id']
+    url = f'/sessions/{sid}/races/{rid}'
+
+    assert client.patch(url, json={'track_name': '', 'results': {
+        'places': {'1st': 'Cal'}}}).status_code == 400
+    assert client.patch(url, json={'track_name': 'X', 'results': {}}
+                        ).status_code == 400
+    assert client.patch(f'/sessions/{sid}/races/99999', json={
+        'track_name': 'X', 'results': {'places': {'1st': 'Cal'}}}
+        ).status_code == 404
+
+    r = client.patch(url, json={
+        'track_name': 'Fixed Track', 'track_slug': 'fixed',
+        'results': {'places': {'1st': 'Cal', '2nd': 'Ann', '3rd': 'Dee'},
+                    'dqs': ['Ann'], 'penalties': {}}})
+    body = r.get_json()
+    assert body['success'] and body['race_num'] == 1      # keeps its number
+    assert body['players'] == ['Ann', 'Ben', 'Cal', 'Dee']
+    data = client.get(f'/sessions/{sid}/data').get_json()
+    assert [x['race_num'] for x in data['races']] == [1, 2]
+    assert data['races'][0]['track_name'] == 'Fixed Track'
+    points = {row['player']: row['points'] for row in data['standings']}
+    assert points == {'Cal': 15 + 10, 'Ben': 15, 'Ann': 12, 'Dee': 10}
+
+    # A race waiting for review is confirmed, not edited.
+    cap = client.post('/api/capture/race',
+                      headers={'X-Capture-Token': 'testtoken'},
+                      json={'session_id': sid,
+                            'results': {'places': {'1st': 'Ann'}}}).get_json()
+    assert client.patch(f"/sessions/{sid}/races/{cap['race_id']}", json={
+        'track_name': 'X', 'results': {'places': {'1st': 'Ann'}}}
+        ).status_code == 400
+    # The session page offers the pencil on a hand-entered race.
+    assert f'editRace({rid})' in client.get(
+        f'/sessions/{sid}').get_data(as_text=True)
+    login(client, 'stats')
+    assert client.patch(url, json={'track_name': 'X', 'results': {
+        'places': {'1st': 'Cal'}}}).status_code == 403
+
+
+# ── Stats and player pages ────────────────────────────────────
+def test_stats_count_a_tournament_once(client):
+    login(client)
+    sid = make_session(client, name='Plain Night', players=('Maya', 'Sam'))
+    add_race(client, sid, ['Maya', 'Sam'])
+    tid = make_tournament(client).get_json()['id']
+    for g in tdata(client, tid)['groups']:
+        add_race(client, g['session_id'], g['players'])
+    nid = make_night(client, players=[{'name': 'Maya'}, {'name': 'Sam'}],
+                     switches=1).get_json()['id']
+    finish_round(client, ndata(client, nid))
+
+    page = client.get('/stats').get_data(as_text=True)
+    assert '3 game nights' in page                # session + cup + night
+    assert 'Cup - Group A' not in page            # folded into the cup
+    assert 'Plain Night' in page and 'Game Night' in page
+
+    # The player page folds the same way and links each event once.
+    page = client.get('/players/Maya').get_data(as_text=True)
+    assert 'Cup - Group A' not in page
+    assert page.count(f'href="/tournaments/{tid}"') == 1
+    assert page.count(f'href="/nights/{nid}"') == 1
+    # Viewers get the event links but not plain session links.
+    login(client, 'stats')
+    page = client.get('/players/Maya').get_data(as_text=True)
+    assert f'href="/tournaments/{tid}"' in page
+    assert f'href="/sessions/{sid}"' not in page
+
+
+def test_player_track_averages_keep_a_decimal(client):
+    login(client)
+    sid = make_session(client, players=('Maya', 'Sam', 'Tom'))
+    # Alpha: 1st, 2nd (avg 1.5). Beta: 2nd, 2nd. Gamma: 3rd, 2nd (2.5).
+    # Delta: 3rd, 3rd. Epsilon: 1st, 1st.
+    runs = {'Alpha': [1, 2], 'Beta': [2, 2], 'Gamma': [3, 2],
+            'Delta': [3, 3], 'Epsilon': [1, 1]}
+    for track, finishes in runs.items():
+        for pos in finishes:
+            order = ['Sam', 'Tom']
+            order.insert(pos - 1, 'Maya')
+            add_race(client, sid, order, track=track)
+    page = client.get('/players/Maya').get_data(as_text=True)
+    assert 'avg 1.5' in page and 'avg 2.5' in page   # no whole-number rounding
+    best, worst = page.split('WORST TRACKS')
+    best = best.split('BEST TRACKS')[1]
+    worst = worst.split('HEAD-TO-HEAD')[0]
+    assert all(t in best for t in ('Epsilon', 'Alpha', 'Beta'))
+    assert 'Delta' in worst and 'Gamma' in worst
+    # A track is never on both lists.
+    assert not any(t in worst for t in ('Epsilon', 'Alpha', 'Beta'))
+    # Thumbnails use the route that cannot 404.
+    assert '/static/img/tracks/' not in page
+    assert '/static/img/tracks/' not in client.get('/stats').get_data(
+        as_text=True)
+
+    # With three tracks or fewer there is no "worst" to show.
+    sid2 = make_session(client, name='Two', players=('Zed', 'Sam'))
+    add_race(client, sid2, ['Zed', 'Sam'], track='Alpha')
+    add_race(client, sid2, ['Sam', 'Zed'], track='Beta')
+    assert 'WORST TRACKS' not in client.get('/players/Zed').get_data(
+        as_text=True)

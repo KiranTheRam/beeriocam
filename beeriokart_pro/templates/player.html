@@ -125,9 +125,8 @@
     <h2 class="section-title">🌟 BEST TRACKS</h2>
     {% for track_name, info in best_tracks %}
     <div class="card track-tile">
-      <img src="/static/img/tracks/{{ info.slug }}.png"
-           data-slug="{{ info.slug }}"
-           data-wiki-resolve="true"
+      <img src="{{ track_image(info.slug) }}"
+           data-slug="{{ info.slug or 'unknown' }}"
            onerror="trackImgError(this)"
            alt="{{ track_name }}">
       <div class="track-tile-info">
@@ -145,9 +144,8 @@
     <h2 class="section-title">💀 WORST TRACKS</h2>
     {% for track_name, info in worst_tracks %}
     <div class="card track-tile">
-      <img src="/static/img/tracks/{{ info.slug }}.png"
-           data-slug="{{ info.slug }}"
-           data-wiki-resolve="true"
+      <img src="{{ track_image(info.slug) }}"
+           data-slug="{{ info.slug or 'unknown' }}"
            onerror="trackImgError(this)"
            alt="{{ track_name }}">
       <div class="track-tile-info">
@@ -181,9 +179,8 @@
         <tr>
           <td>
             <div class="track-cell">
-              <img src="/static/img/tracks/{{ bl.slug }}.png"
-                   data-slug="{{ bl.slug }}"
-                   data-wiki-resolve="true"
+              <img src="{{ track_image(bl.slug) }}"
+                   data-slug="{{ bl.slug or 'unknown' }}"
                    onerror="trackImgError(this)"
                    alt="{{ bl.track }}">
               <span>{{ bl.track }}</span>
@@ -211,7 +208,7 @@
         <th class="num">RACES</th>
         <th class="num">WINS</th>
         <th class="num">LOSSES</th>
-        <th class="num">TIES</th>
+        <th class="num hide-sm">TIES</th>
         <th class="num">WIN%</th>
       </tr>
     </thead>
@@ -229,7 +226,7 @@
           <td class="num">{{ h.races }}</td>
           <td class="num wins-cell">{{ h.wins }}</td>
           <td class="num dqs-cell">{{ h.losses }}</td>
-          <td class="num mut-cell">{{ ties }}</td>
+          <td class="num mut-cell hide-sm">{{ ties }}</td>
           <td class="num" style="font-weight:800; color:{% if h_win_pct >= 50 %}var(--green-ink){% else %}var(--red){% endif %};">
             {{ h_win_pct }}%
           </td>
@@ -250,31 +247,31 @@
     <thead>
       <tr>
         <th>SESSION</th>
-        <th class="num">DATE</th>
+        <th class="num hide-sm">DATE</th>
         <th class="num">RACES</th>
         <th class="num">PTS</th>
         <th class="num">WINS</th>
-        <th class="num">AVG POS</th>
+        <th class="num hide-sm">AVG POS</th>
       </tr>
     </thead>
     <tbody>
       {% for sh in session_history %}
       <tr>
         <td class="player-name">
-          {% if sh.night or user_role == 'admin' %}
+          {% if sh.public or user_role == 'admin' %}
             <a href="{{ sh.url }}"
-               style="color:var(--yellow); text-decoration:none;">{{ '🍻 ' if sh.night }}{{ sh.name }}</a>
+               style="color:var(--yellow); text-decoration:none;">{{ sh.icon ~ ' ' if sh.icon }}{{ sh.name }}</a>
           {% else %}
             {{ sh.name }}
           {% endif %}
         </td>
-        <td class="num mut-cell">
+        <td class="num mut-cell hide-sm">
           {{ sh.created_at[:10] if sh.created_at else '-' }}
         </td>
         <td class="num">{{ sh.races }}</td>
         <td class="num points-cell">{{ sh.points }}</td>
         <td class="num wins-cell">{{ sh.wins }}</td>
-        <td class="num mut-cell">
+        <td class="num mut-cell hide-sm">
           {{ sh.avg_position if sh.avg_position else '-' }}
         </td>
       </tr>
@@ -303,9 +300,8 @@
       <tr>
         <td>
           <div class="track-cell">
-            <img src="/static/img/tracks/{{ r.track_slug }}.png"
-                 data-slug="{{ r.track_slug }}"
-                 data-wiki-resolve="true"
+            <img src="{{ track_image(r.track_slug) }}"
+                 data-slug="{{ r.track_slug or 'unknown' }}"
                  onerror="trackImgError(this)"
                  alt="{{ r.track_name }}">
             <span>{{ r.track_name }}</span>

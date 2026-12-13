@@ -12,6 +12,7 @@ const STATE = {
   selectedTrack:   null,
   pendingDeleteId: null,
   deleteType:      'race',   // 'race' | 'session' | 'tournament'
+  editingRaceId:   null,     // confirmed race being fixed in the modal
   nextRaceNum:     1,
   editingPendingId: null,    // race id when the modal is confirming a capture
   playerColors:    {},       // name -> results-screen colour (from the server)
@@ -1089,6 +1090,7 @@ function confirmDeleteTournament(tournamentId, tournamentName, kind = 'tournamen
 function openRaceModal() {
   const num = STATE.nextRaceNum || 1;
   STATE.editingPendingId = null;
+  STATE.editingRaceId    = null;
   STATE.selectedTrack    = null;
 
   const title = document.getElementById('raceModalTitle');
@@ -1120,6 +1122,7 @@ function openRaceModal() {
 
 function closeRaceModal() {
   STATE.editingPendingId = null;
+  STATE.editingRaceId    = null;
   document.getElementById('raceModal')?.classList.remove('active');
 }
 
@@ -1276,16 +1279,19 @@ async function saveRace() {
   }
 
   const btn = document.getElementById('saveRaceBtn');
-  const editingId = STATE.editingPendingId;
+  const editingId = STATE.editingPendingId;   // confirming a captured race
+  const fixingId  = STATE.editingRaceId;      // fixing a confirmed race
   btn.disabled    = true;
   btn.textContent = 'SAVING…';
 
   try {
-    const url = editingId
-      ? `/sessions/${STATE.sessionId}/races/${editingId}/confirm`
-      : `/sessions/${STATE.sessionId}/races`;
+    const url = fixingId
+      ? `/sessions/${STATE.sessionId}/races/${fixingId}`
+      : editingId
+        ? `/sessions/${STATE.sessionId}/races/${editingId}/confirm`
+        : `/sessions/${STATE.sessionId}/races`;
     const resp = await fetch(url, {
-      method:  'POST',
+      method:  fixingId ? 'PATCH' : 'POST',
       headers: {'Content-Type': 'application/json'},
       body:    JSON.stringify({
         track_name: STATE.selectedTrack.name,
@@ -1299,9 +1305,11 @@ async function saveRace() {
       // Update players if server added new ones
       if (data.players) STATE.players = data.players;
       showToast('success',
-        editingId
-          ? `Race #${data.race_num} confirmed: ${STATE.selectedTrack.name}`
-          : `Race #${data.race_num} saved: ${STATE.selectedTrack.name}`);
+        fixingId
+          ? `Race #${data.race_num} updated: ${STATE.selectedTrack.name}`
+          : editingId
+            ? `Race #${data.race_num} confirmed: ${STATE.selectedTrack.name}`
+            : `Race #${data.race_num} saved: ${STATE.selectedTrack.name}`);
       // Redraw races, pending, standings and the fastest lap in one go.
       await refreshSessionData();
     } else {
@@ -1312,27 +1320,21 @@ async function saveRace() {
     showToast('error', 'Network error saving race');
   } finally {
     btn.disabled    = false;
-    btn.textContent = editingId ? '✓ CONFIRM RACE' : '💾 SAVE RACE';
+    btn.textContent = fixingId ? '💾 SAVE CHANGES'
+                    : editingId ? '✓ CONFIRM RACE' : '💾 SAVE RACE';
   }
 }
 
 // ── Pending (auto-captured) races ─────────────────────────────
 // Open the race modal pre-filled with a captured race so the admin can
 // check it, set the track, and confirm it into the session.
-function reviewPendingRace(raceId) {
-  const card = document.querySelector(`.pending-race-row[data-race-id="${raceId}"]`);
-  if (!card) return;
+// Open the race modal filled in with an existing race: its finishing
+// order, DQs, penalties and track. Shared by reviewing a captured race
+// and fixing a confirmed one.
+function fillRaceModal({ title, button, places, dqs, pens, trackSlug, trackName }) {
+  STATE.selectedTrack = null;
 
-  let captured = {};
-  try { captured = JSON.parse(card.dataset.results || '{}'); } catch (_) { /* keep empty */ }
-  const places = captured.places     || {};
-  const dqs    = captured.dqs        || [];
-  const pens   = captured.penalties  || {};
-
-  STATE.editingPendingId = raceId;
-  STATE.selectedTrack    = null;
-
-  // Every captured name must be a selectable option
+  // Every name in the race must be a selectable option
   Object.values(places).forEach(name => {
     const n = (name || '').trim();
     if (n && !STATE.players.some(p => p.toLowerCase() === n.toLowerCase())) {
@@ -1340,10 +1342,10 @@ function reviewPendingRace(raceId) {
     }
   });
 
-  const title = document.getElementById('raceModalTitle');
-  if (title) title.textContent = '🔎 REVIEW CAPTURED RACE';
+  const titleEl = document.getElementById('raceModalTitle');
+  if (titleEl) titleEl.textContent = title;
   const saveBtn = document.getElementById('saveRaceBtn');
-  if (saveBtn) saveBtn.textContent = '✓ CONFIRM RACE';
+  if (saveBtn) saveBtn.textContent = button;
 
   // Reset the track picker + side inputs
   const trackSearch = document.getElementById('trackSearch');
@@ -1370,7 +1372,6 @@ function reviewPendingRace(raceId) {
   rebuildPlayerSelects();
   rebuildDqCheckboxes();
 
-  // Tick any DQ boxes the capture flagged
   if (dqs.length) {
     document.querySelectorAll('#dqCheckboxes input[type=checkbox]').forEach(cb => {
       if (dqs.includes(cb.value)) cb.checked = true;
@@ -1380,15 +1381,72 @@ function reviewPendingRace(raceId) {
     penInput.value = Object.entries(pens).map(([k, v]) => `${k}: ${v}`).join(', ');
   }
 
-  // Pre-select the track if the capture identified one
-  const tslug = card.dataset.trackSlug || '';
-  const tdata = STATE.tracksBySlug[tslug];
-  if (tslug && tdata) {
-    selectTrack(tslug, tdata.name, tdata.game || '', '');
+  // Pre-select the track. One typed in by hand (not on the list) is
+  // kept as it is.
+  const tdata = STATE.tracksBySlug[trackSlug];
+  if (trackSlug && tdata) {
+    selectTrack(trackSlug, tdata.name, tdata.game || '', '');
+  } else if (trackName && trackName !== 'Unknown Track') {
+    STATE.selectedTrack = { slug: trackSlug || '', name: trackName, game: '', imgSrc: '' };
+    if (trackSearch) trackSearch.value = trackName;
   }
 
   document.getElementById('raceModal')?.classList.add('active');
   setTimeout(() => trackSearch?.focus(), 50);
+}
+
+function reviewPendingRace(raceId) {
+  const card = document.querySelector(`.pending-race-row[data-race-id="${raceId}"]`);
+  if (!card) return;
+
+  let captured = {};
+  try { captured = JSON.parse(card.dataset.results || '{}'); } catch (_) { /* keep empty */ }
+
+  STATE.editingPendingId = raceId;
+  STATE.editingRaceId    = null;
+  fillRaceModal({
+    title:  '🔎 REVIEW CAPTURED RACE',
+    button: '✓ CONFIRM RACE',
+    places: captured.places    || {},
+    dqs:    captured.dqs       || [],
+    pens:   captured.penalties || {},
+    trackSlug: card.dataset.trackSlug || '',
+    // A captured race with no recognised track makes the admin pick.
+    trackName: '',
+  });
+}
+
+// Fix a confirmed race in place (a wrong name, order or track). The
+// race keeps its number; the standings follow on save.
+async function editRace(raceId) {
+  let race = null;
+  try {
+    const resp = await fetch(`/sessions/${STATE.sessionId}/data`);
+    const data = await resp.json();
+    race = (data.races || []).find(r => r.id === raceId);
+  } catch (err) {
+    console.error(err);
+  }
+  if (!race) {
+    showToast('error', 'Could not load that race');
+    return;
+  }
+  const results = race.results || {};
+  if (Object.keys(results.places || {}).some(pos => parseInt(pos, 10) > 8)) {
+    showToast('error', 'This race has finishers past 8th, which this form cannot hold');
+    return;
+  }
+  STATE.editingPendingId = null;
+  STATE.editingRaceId    = raceId;
+  fillRaceModal({
+    title:  `✏️ EDIT RACE #${race.race_num}`,
+    button: '💾 SAVE CHANGES',
+    places: results.places    || {},
+    dqs:    results.dqs       || [],
+    pens:   results.penalties || {},
+    trackSlug: race.track_slug || '',
+    trackName: race.track_name || '',
+  });
 }
 
 async function discardPendingRace(raceId) {
@@ -1431,7 +1489,7 @@ function lapTableHTML(race) {
     const laps = row.laps.map(([lap, best]) =>
       `<span class="lap-cell${best ? ' best-lap' : ''}">${lap}</span>`).join('');
     const total = row.total ? `<span class="lap-total">${row.total}</span>` : '';
-    return `<div class="lap-row"><span class="lap-name">${row.name}</span>${laps}${total}</div>`;
+    return `<div class="lap-row"><span class="lap-name">${esc(row.name)}</span>${laps}${total}</div>`;
   }).join('');
   return `<div class="race-times"><span class="race-times-icon">⏱</span><div class="lap-rows">${body}</div></div>`;
 }
@@ -2195,15 +2253,20 @@ function rebuildRaceList(races) {
       <div class="row-actions"></div>
     `;
 
+    // A pencil on every race: a captured one reopens for review
+    // against its frame, one entered by hand is edited in place.
     const actions = row.querySelector('.row-actions');
+    const edit = document.createElement('button');
+    edit.className = 'btn btn-yellow btn-icon';
+    edit.textContent = '✏️';
     if (race.captured) {
-      const reopen = document.createElement('button');
-      reopen.className = 'btn btn-yellow btn-icon';
-      reopen.title = 'Reopen for review (fix the read or the track)';
-      reopen.textContent = '✏️';
-      reopen.addEventListener('click', () => reopenRace(race.id));
-      actions.appendChild(reopen);
+      edit.title = 'Reopen for review (fix the read or the track)';
+      edit.addEventListener('click', () => reopenRace(race.id));
+    } else {
+      edit.title = 'Edit this race';
+      edit.addEventListener('click', () => editRace(race.id));
     }
+    actions.appendChild(edit);
     const del = document.createElement('button');
     del.className = 'btn btn-red btn-icon';
     del.title = 'Delete this race';
@@ -2309,6 +2372,7 @@ window.closeRenameModal       = closeRenameModal;
 window.submitRename           = submitRename;
 window.confirmDeleteSession   = confirmDeleteSession;
 window.reviewPendingRace      = reviewPendingRace;
+window.editRace               = editRace;
 window.discardPendingRace     = discardPendingRace;
 window.openCaptureModal       = openCaptureModal;
 window.closeCaptureModal      = closeCaptureModal;
