@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% block title %}👥 Users – Beerio Kart Pro{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <h1>👥 USERS</h1>
+  <div class="meta">
+    {{ users|length }} account{{ 's' if users|length != 1 }} ·
+    new sign-ins start as <strong>{{ {'none': 'pending', 'stats': 'stats', 'kart': 'kart + stats'}[new_user_access] }}</strong>
+  </div>
+</div>
+
+<p class="form-hint" style="margin-bottom:16px;">
+  Anyone Cloudflare Access lets in shows up here the first time they
+  sign in. <strong>Stats</strong> can see the stats pages;
+  <strong>Kart + stats</strong> can also run sessions, tournaments and
+  nights. Admins can do everything, including this page and the
+  settings. Removing someone here doesn't stop them signing in again;
+  take them out of the Access policy for that.
+</p>
+
+<div class="card card-flush">
+  <div class="table-scroll-card">
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>USER</th>
+        <th>ACCESS</th>
+        <th class="num">ADMIN</th>
+        <th>RACES AS</th>
+        <th class="hide-sm">LAST SEEN</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for u in users %}
+      <tr data-user-id="{{ u.id }}">
+        <td>
+          <div class="player-name">{{ u.name }}{% if u.id == current_user.id %} <span class="badge badge-yellow">YOU</span>{% endif %}</div>
+          <div class="form-hint" style="margin-top:2px;">{{ u.email }}</div>
+        </td>
+        <td>
+          <select class="form-control" onchange="updateUser({{ u.id }}, {access: this.value})"
+                  {{ 'disabled' if u.is_admin }}
+                  title="{{ 'Admins have full access' if u.is_admin }}">
+            <option value="none"  {{ 'selected' if u.access == 'none' }}>Pending (no access)</option>
+            <option value="stats" {{ 'selected' if u.access == 'stats' }}>Stats</option>
+            <option value="kart"  {{ 'selected' if u.access == 'kart' }}>Kart + stats</option>
+          </select>
+        </td>
+        <td class="num">
+          <input type="checkbox" {{ 'checked' if u.is_admin }}
+                 {{ 'disabled' if u.admin_locked or u.id == current_user.id }}
+                 title="{{ 'Set by ADMIN_EMAILS' if u.admin_locked else ('You can\'t demote yourself' if u.id == current_user.id else '') }}"
+                 onchange="updateUser({{ u.id }}, {is_admin: this.checked})">
+        </td>
+        <td>
+          <select class="form-control" onchange="updateUser({{ u.id }}, {player_name: this.value})">
+            <option value="">-</option>
+            {% for p in players %}
+              <option value="{{ p }}" {{ 'selected' if p|lower == (u.player_name or '')|lower }}>{{ p }}</option>
+            {% endfor %}
+            {% if u.player_name and u.player_name|lower not in players|map('lower')|list %}
+              <option value="{{ u.player_name }}" selected>{{ u.player_name }}</option>
+            {% endif %}
+          </select>
+        </td>
+        <td class="hide-sm form-hint">{{ u.last_seen[:16] if u.last_seen else '-' }}</td>
+        <td>
+          {% if u.id != current_user.id %}
+            <button class="btn btn-red btn-nav" onclick="deleteUser({{ u.id }}, this)">✕</button>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+async function updateUser(id, changes) {
+  try {
+    const resp = await fetch(`/admin/users/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(changes),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || 'Update failed');
+    showToast('success', `${data.user.email} updated`);
+    // The access dropdown locks for admins, so redraw on admin changes.
+    if ('is_admin' in changes) location.reload();
+  } catch (e) {
+    showToast('error', e.message);
+    setTimeout(() => location.reload(), 1200);
+  }
+}
+
+async function deleteUser(id, btn) {
+  const row = btn.closest('tr');
+  const email = row.querySelector('.form-hint').textContent;
+  if (!confirm(`Remove ${email}? They can sign in again as a new pending user unless you also remove them from the Cloudflare Access policy.`)) return;
+  try {
+    const resp = await fetch(`/admin/users/${id}`, { method: 'DELETE' });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || 'Delete failed');
+    row.remove();
+    showToast('success', `${email} removed`);
+  } catch (e) {
+    showToast('error', e.message);
+  }
+}
+</script>
+{% endblock %}

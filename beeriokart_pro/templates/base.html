@@ -13,14 +13,19 @@
   <!-- Navbar -->
   <nav class="navbar">
     <div class="container">
-      <a href="{{ url_for('index') if user_role == 'admin' else url_for('stats') }}" class="navbar-brand">
+      <a href="{{ url_for('index') if can_kart else url_for('stats') }}" class="navbar-brand">
         BEERIO KART PRO
       </a>
       <div class="nav-actions">
         {% block nav_actions %}{% endblock %}
         {% block nav_stats %}<a href="{{ url_for('stats') }}" class="btn btn-blue btn-nav">STATS</a>{% endblock %}
-        {% if user_role == 'admin' %}
+        {% if is_admin %}
+        <a href="{{ url_for('admin_users') }}" class="btn btn-yellow btn-nav">USERS</a>
         <button class="btn btn-yellow btn-nav" onclick="openCaptureModal()">SETTINGS</button>
+        {% endif %}
+        {% if current_user %}
+        <a href="{{ url_for('account') }}" class="btn btn-gray btn-nav"
+           title="{{ current_user.email }}">👤 {{ current_user.name|upper }}</a>
         {% endif %}
         <a href="{{ url_for('logout') }}" class="btn btn-gray btn-nav">LOGOUT</a>
       </div>

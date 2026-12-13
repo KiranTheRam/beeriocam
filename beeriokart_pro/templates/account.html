@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% block title %}👤 Account – Beerio Kart Pro{% endblock %}
+{% block nav_stats %}{% if user.can_stats %}{{ super() }}{% endif %}{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <h1>👤 {{ user.name }}</h1>
+  <div class="meta">{{ user.email }}</div>
+</div>
+
+{% if not user.can_stats %}
+  <div class="card" style="margin-bottom:24px;">
+    <h2 class="section-title">⏳ WAITING FOR ACCESS</h2>
+    <p>
+      You're signed in, but an admin hasn't let you in yet. Once they
+      give you access, this page will take you through to the stats
+      (or the karts).
+    </p>
+  </div>
+{% endif %}
+
+<div class="card" style="margin-bottom:24px;">
+  <div class="form-group">
+    <label class="form-label">ACCESS</label>
+    <div>
+      {% if user.is_admin %}
+        <span class="badge badge-yellow">ADMIN</span>
+        <span class="form-hint">Karts, stats, users and settings.</span>
+      {% elif user.can_kart %}
+        <span class="badge badge-green">KART + STATS</span>
+        <span class="form-hint">Run sessions, tournaments and nights, and see the stats.</span>
+      {% elif user.can_stats %}
+        <span class="badge badge-green">STATS</span>
+        <span class="form-hint">See the stats.</span>
+      {% else %}
+        <span class="badge badge-red">PENDING</span>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="form-group">
+    <label class="form-label" for="accountName">DISPLAY NAME</label>
+    <input type="text" id="accountName" class="form-control"
+           value="{{ user.name }}" maxlength="60" autocomplete="off">
+  </div>
+
+  <div class="form-group">
+    <label class="form-label" for="accountPlayer">🏎️ I RACE AS</label>
+    <select id="accountPlayer" class="form-control">
+      <option value="">Not linked</option>
+      {% for p in players %}
+        <option value="{{ p }}" {{ 'selected' if p|lower == (user.player_name or '')|lower }}>{{ p }}</option>
+      {% endfor %}
+      {% if user.player_name and user.player_name|lower not in players|map('lower')|list %}
+        <option value="{{ user.player_name }}" selected>{{ user.player_name }}</option>
+      {% endif %}
+    </select>
+    <div class="form-hint">
+      Links your account to your racer, so signing in takes you to your
+      own stats.
+    </div>
+  </div>
+
+  <div class="form-row">
+    <button class="btn btn-green" onclick="saveAccount()">💾 SAVE</button>
+    {% if user.can_stats and user.player_name %}
+      <a class="btn btn-blue" href="{{ url_for('player_stats', player_name=user.player_name) }}">📈 MY STATS</a>
+    {% endif %}
+    {% if user.can_kart %}
+      <a class="btn btn-blue" href="{{ url_for('index') }}">🏁 SESSIONS</a>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+async function saveAccount() {
+  try {
+    const resp = await fetch('{{ url_for("account_update") }}', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: document.getElementById('accountName').value,
+        player_name: document.getElementById('accountPlayer').value,
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || 'Save failed');
+    showToast('success', 'Saved');
+    setTimeout(() => location.reload(), 600);
+  } catch (e) {
+    showToast('error', e.message);
+  }
+}
+</script>
+{% endblock %}

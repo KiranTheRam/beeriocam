@@ -253,7 +253,7 @@
           {{ s.created_at[:10] }} &nbsp;·&nbsp; {{ s.race_count }} race{{ 's' if s.race_count != 1 else '' }}
         </div>
       </div>
-      {% if user_role == 'admin' %}
+      {% if can_kart %}
         <a href="{{ url_for('session_detail', session_id=s.id) }}" class="btn btn-green btn-nav">
           VIEW →
         </a>

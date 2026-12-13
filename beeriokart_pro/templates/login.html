@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>🍺 Beerio Kart Pro – Login</title>
+  <title>🍺 Beerio Kart Pro – Sign in</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏎️</text></svg>">
 </head>
@@ -14,31 +14,28 @@
       <h1 class="login-title">BEERIO KART PRO</h1>
       <p class="login-subtitle">INSERT COIN TO CONTINUE</p>
 
-      <form method="POST" autocomplete="off">
-        <div class="form-group">
-          <label class="form-label">🔑 PASSWORD</label>
-          <input type="password" name="password" class="form-control"
-                 autofocus autocomplete="current-password"
-                 placeholder="••••••••"
-                 style="text-align:center; letter-spacing:4px;">
+      {% if configured %}
+        <div class="alert alert-error">
+          No sign-in came through with this request.
         </div>
-
-        {% if error %}
-          <div class="alert alert-error">
-            {{ error }}
-          </div>
-        {% endif %}
-
-        <button type="submit" class="btn btn-yellow" style="width:100%;">
-          ▶ START GAME
-        </button>
-      </form>
-
+        <p class="form-hint" style="margin-bottom:16px;">
+          Sign-in goes through Cloudflare with your Google account. Open
+          the app at its public address to sign in. Reaching it some other
+          way (a LAN address, say) skips the sign-in.
+        </p>
+        <a href="/" class="btn btn-yellow" style="width:100%;">▶ SIGN IN WITH GOOGLE</a>
+      {% else %}
+        <div class="alert alert-error">
+          Sign-in is not set up yet.
+        </div>
+        <p class="form-hint">
+          Set <strong>CF_ACCESS_TEAM_DOMAIN</strong> and
+          <strong>CF_ACCESS_AUD</strong> for the Cloudflare Access
+          application in front of this app, and
+          <strong>ADMIN_EMAILS</strong> for the first admin.
+        </p>
+      {% endif %}
     </div>
   </div>
-
-  <script>
-    document.querySelector('input[name="password"]').focus();
-  </script>
 </body>
 </html>

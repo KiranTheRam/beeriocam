@@ -8,10 +8,33 @@ without reading the settings table.
 """
 
 import json
+import time
 
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 import app as beerio
+
+TEAM = 'beerio.cloudflareaccess.com'
+AUD = 'test-aud-tag'
+ADMIN_EMAIL = 'boss@gmail.com'
+VIEWER_EMAIL = 'viewer@gmail.com'
+KART_EMAIL = 'driver@gmail.com'
+
+# One signing key for the whole run, published as the fake team's JWKS.
+_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+_JWK = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(_KEY.public_key()))
+_JWK['kid'] = 'test-kid'
+
+
+def access_token(email, aud=AUD, iss=f'https://{TEAM}', exp_in=600,
+                 key=_KEY, kid='test-kid'):
+    """A JWT shaped like the one Cloudflare Access puts on requests."""
+    now = int(time.time())
+    return jwt.encode({'email': email, 'aud': [aud], 'iss': iss,
+                       'iat': now, 'exp': now + exp_in, 'sub': email},
+                      key, algorithm='RS256', headers={'kid': kid})
 
 
 # ── Fixtures ──────────────────────────────────────────────────
@@ -23,17 +46,38 @@ def client(tmp_path, monkeypatch):
                         str(tmp_path / 'track_templates'))
     monkeypatch.setattr(beerio, 'CAPTURE_TOKEN_ENV', 'testtoken')
     monkeypatch.setattr(beerio, '_watcher_seen', {})
+    monkeypatch.setattr(beerio, 'CF_ACCESS_TEAM_DOMAIN', TEAM)
+    monkeypatch.setattr(beerio, 'CF_ACCESS_AUD', [AUD])
+    monkeypatch.setattr(beerio, 'ADMIN_EMAILS', {ADMIN_EMAIL})
+    monkeypatch.setattr(beerio, 'NEW_USER_ACCESS', 'none')
+    monkeypatch.setattr(beerio, 'AUTH_DEV_EMAIL', '')
+    monkeypatch.setattr(beerio, '_access_keys', {'keys': {}, 'fetched': 0.0})
+    monkeypatch.setattr(beerio, '_fetch_access_certs',
+                        lambda: {'keys': [_JWK]})
     beerio.init_db()
+    conn = beerio.get_db()
+    conn.executemany('INSERT INTO users (email, name, access) VALUES (?, ?, ?)',
+                     [(VIEWER_EMAIL, 'viewer', 'stats'),
+                      (KART_EMAIL, 'driver', 'kart')])
+    conn.commit()
+    conn.close()
     beerio.app.config['TESTING'] = True
     with beerio.app.test_client() as c:
         yield c
 
 
-def login(c, password='kart'):
-    # The login page redirects when a role is already set, so switching
-    # roles mid-test needs an explicit logout first.
-    c.get('/logout')
-    return c.post('/login', data={'password': password})
+def login(c, who='admin'):
+    """Act as a user signed in through Cloudflare Access: every request
+    from here on carries their Access JWT. 'admin' / 'stats' / 'kart'
+    pick a seeded user; anything else is taken as an email."""
+    email = {'admin': ADMIN_EMAIL, 'kart': ADMIN_EMAIL,
+             'stats': VIEWER_EMAIL, 'driver': KART_EMAIL}.get(who, who)
+    c.environ_base['HTTP_CF_ACCESS_JWT_ASSERTION'] = access_token(email)
+    return c.get('/login')
+
+
+def logout(c):
+    c.environ_base.pop('HTTP_CF_ACCESS_JWT_ASSERTION', None)
 
 
 def make_session(c, name='Night', players=('P One', 'P Two')):
@@ -76,13 +120,153 @@ def tdata(c, tid):
 
 # ── Auth ──────────────────────────────────────────────────────
 def test_login_roles(client):
-    assert client.get('/').status_code == 302            # not logged in
-    assert login(client, 'wrong').status_code == 200      # stays on login
+    assert client.get('/').status_code == 302            # not signed in
+    assert client.get('/login').status_code == 401
     assert login(client, 'stats').status_code == 302      # viewer
     assert client.get('/').status_code == 302             # viewer: no index
     assert client.get('/stats').status_code == 200
     assert login(client).status_code == 302               # admin
     assert client.get('/').status_code == 200
+
+
+def test_access_jwt_must_verify(client):
+    """Only a genuine Access JWT for this application signs anyone in;
+    the email header on its own counts for nothing."""
+    other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    bad = [
+        access_token(ADMIN_EMAIL, key=other_key),          # forged
+        access_token(ADMIN_EMAIL, aud='another-app'),       # other app
+        access_token(ADMIN_EMAIL, iss='https://evil.cloudflareaccess.com'),
+        access_token(ADMIN_EMAIL, exp_in=-120),             # expired
+        access_token(ADMIN_EMAIL, kid='unknown-kid'),
+        'not-a-jwt',
+    ]
+    for token in bad:
+        client.environ_base['HTTP_CF_ACCESS_JWT_ASSERTION'] = token
+        assert client.get('/').status_code == 302
+        assert client.get('/api/settings/capture-token').status_code == 401
+    logout(client)
+    r = client.get('/', headers={'Cf-Access-Authenticated-User-Email':
+                                 ADMIN_EMAIL})
+    assert r.status_code == 302
+    # The CF_Authorization cookie works as well as the header.
+    client.set_cookie('CF_Authorization', access_token(ADMIN_EMAIL))
+    assert client.get('/').status_code == 200
+
+
+def test_unconfigured_access_fails_closed(client, monkeypatch):
+    monkeypatch.setattr(beerio, 'CF_ACCESS_AUD', [])
+    login(client)
+    assert client.get('/').status_code == 302
+    assert client.get('/login').status_code == 401
+    # ...unless a developer opts into a fixed local identity.
+    monkeypatch.setattr(beerio, 'AUTH_DEV_EMAIL', ADMIN_EMAIL)
+    assert client.get('/').status_code == 200
+
+
+def test_new_user_waits_for_admin(client):
+    login(client, 'newbie@gmail.com')
+    r = client.get('/login')
+    assert r.status_code == 302 and r.location.endswith('/account')
+    assert client.get('/account').status_code == 200
+    assert client.get('/stats').status_code == 302
+    assert client.get('/sessions/1/data').status_code == 403
+    assert client.post('/sessions', json={'name': 'x'}).status_code == 403
+
+    login(client)
+    users = {u['email']: u for u in
+             [dict(r) for r in beerio.get_db().execute('SELECT * FROM users')]}
+    newbie = users['newbie@gmail.com']
+    assert newbie['access'] == 'none' and newbie['name'] == 'newbie'
+    assert client.get('/admin/users').status_code == 200
+    r = client.patch(f'/admin/users/{newbie["id"]}', json={'access': 'stats'})
+    assert r.status_code == 200 and r.get_json()['user']['access'] == 'stats'
+
+    login(client, 'newbie@gmail.com')
+    assert client.get('/stats').status_code == 200
+    assert client.get('/').status_code == 302
+    assert client.get('/admin/users').status_code == 302
+
+
+def test_access_levels(client):
+    login(client)
+    sid = make_session(client)
+    # Kart + stats: runs the games, but no users page or settings.
+    login(client, 'driver')
+    assert client.get('/').status_code == 200
+    assert client.get(f'/sessions/{sid}').status_code == 200
+    add_race(client, sid, ['P One', 'P Two'])
+    assert client.get('/admin/users').status_code == 302
+    assert client.get('/api/settings/capture-token').status_code == 403
+    assert client.patch('/admin/users/1', json={}).status_code == 403
+    # Stats only: read-only pages, no kart routes.
+    login(client, 'stats')
+    assert client.get('/stats').status_code == 200
+    assert client.get('/players/P One').status_code == 200
+    assert client.get(f'/sessions/{sid}').status_code == 302
+    assert client.get(f'/sessions/{sid}/data').status_code == 403
+    assert client.delete(f'/sessions/{sid}').status_code == 403
+    # Admin: everything.
+    login(client)
+    assert client.get('/api/settings/capture-token').status_code == 200
+
+
+def test_admin_user_management(client):
+    login(client)
+    conn = beerio.get_db()
+    ids = {r['email']: r['id'] for r in
+           conn.execute('SELECT id, email FROM users')}
+    conn.close()
+    viewer, me = ids[VIEWER_EMAIL], ids[ADMIN_EMAIL]
+    assert client.patch(f'/admin/users/{viewer}',
+                        json={'access': 'root'}).status_code == 400
+    assert client.patch('/admin/users/999', json={}).status_code == 404
+    r = client.patch(f'/admin/users/{viewer}',
+                     json={'is_admin': True, 'player_name': 'P One'})
+    assert r.get_json()['user']['is_admin'] is True
+    # The new admin can manage users too.
+    login(client, 'stats')
+    assert client.get('/admin/users').status_code == 200
+    assert client.get('/').status_code == 200
+    assert client.patch(f'/admin/users/{viewer}',
+                        json={'is_admin': False}).status_code == 400
+    # ADMIN_EMAILS admins stay admins whatever the flag says.
+    client.patch(f'/admin/users/{me}', json={'is_admin': False})
+    login(client)
+    assert client.get('/admin/users').status_code == 200
+    assert client.delete(f'/admin/users/{me}').status_code == 400
+    assert client.delete(f'/admin/users/{viewer}').status_code == 200
+    login(client, 'stats')                     # comes back as a new user
+    assert client.get('/stats').status_code == 302
+
+
+def test_account_link_lands_on_player_page(client):
+    login(client)
+    make_session(client, players=('Maya', 'Sam'))
+    login(client, 'stats')
+    r = client.patch('/account', json={'name': 'Viewer V',
+                                       'player_name': 'Maya',
+                                       'access': 'kart'})
+    assert r.status_code == 200
+    r = login(client, 'stats')
+    assert r.location.endswith('/players/Maya')
+    assert client.get('/').status_code == 302          # access unchanged
+    page = client.get('/account').get_data(as_text=True)
+    assert 'Viewer V' in page and 'Maya' in page
+
+
+def test_capture_api_needs_no_sso(client):
+    logout(client)
+    r = client.get('/api/capture/sessions',
+                   headers={'X-Capture-Token': 'testtoken'})
+    assert r.status_code == 200
+
+
+def test_logout_ends_access_session(client):
+    login(client)
+    r = client.get('/logout')
+    assert r.status_code == 302
+    assert r.location.endswith('/cdn-cgi/access/logout')
 
 
 # ── Sessions and races ────────────────────────────────────────
@@ -342,7 +526,7 @@ def test_titles_in_stats(client):
 
 # ── Night planner ─────────────────────────────────────────────
 def test_plan_endpoint(client):
-    assert client.get('/api/plan?players=9').status_code in (302, 403)
+    assert client.get('/api/plan?players=9').status_code in (401, 403)
     login(client)
     plan = client.get(
         '/api/plan?players=9&switches=2&capture=1&races=3').get_json()
@@ -352,7 +536,7 @@ def test_plan_endpoint(client):
     assert client.get('/api/plan?players=17&switches=2').status_code == 400
     assert client.get('/api/plan?players=x').status_code == 400
     login(client, 'stats')
-    assert client.get('/api/plan?players=9').status_code in (302, 403)
+    assert client.get('/api/plan?players=9').status_code in (401, 403)
 
 
 def test_sixteen_players_four_groups(client):

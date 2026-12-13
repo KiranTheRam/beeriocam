@@ -258,7 +258,7 @@
       {% for sh in session_history %}
       <tr>
         <td class="player-name">
-          {% if sh.public or user_role == 'admin' %}
+          {% if sh.public or can_kart %}
             <a href="{{ sh.url }}"
                style="color:var(--yellow); text-decoration:none;">{{ sh.icon ~ ' ' if sh.icon }}{{ sh.name }}</a>
           {% else %}
