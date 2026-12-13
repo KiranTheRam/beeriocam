@@ -16,11 +16,6 @@
   </div>
 {% endmacro %}
 
-{% block nav_actions %}
-  <a href="{{ url_for('export_csv', session_id=session.id) }}" class="btn btn-blue btn-nav">
-    📊 EXPORT CSV
-  </a>
-{% endblock %}
 
 {% block content %}
 
@@ -294,44 +289,28 @@
         </div>
       </div>
 
-      <!-- Finishing order, selects populated by JS from STATE.players -->
+      <!-- Finishing order: tap players in the order they finished.
+           Rendered by renderRaceOrder() in main.js from STATE.raceOrder. -->
       <div class="form-group">
         <label class="form-label">🏎️ FINISHING ORDER</label>
-        <div class="places-grid">
-          {% set suffixes = ['1ST 🥇','2ND 🥈','3RD 🥉','4TH','5TH','6TH','7TH','8TH'] %}
-          {% set badge_classes = ['gold','silver','bronze','other','other','other','other','other'] %}
-          {% for i in range(1, 9) %}
-            <div class="place-row">
-              <div class="place-badge {{ badge_classes[i-1] }}">{{ suffixes[i-1] }}</div>
-              <select id="place{{ i }}" class="form-control">
-                <option value="">not set</option>
-              </select>
-            </div>
-          {% endfor %}
+        <div id="orderList" class="order-list"></div>
+        <div class="order-pool-head">
+          <span class="form-hint" id="orderPoolHint">Tap players in the order they finished.</span>
+          <button type="button" class="btn btn-gray btn-nav" id="orderClearBtn"
+                  onclick="clearRaceOrder()">↺ START OVER</button>
         </div>
-      </div>
-
-      <!-- Add a player not in the session list -->
-      <div class="form-group">
-        <label class="form-label">➕ ADD PLAYER TO SESSION</label>
-        <div class="form-row">
+        <div id="orderPool" class="order-pool"></div>
+        <div class="form-row" id="orderAddRow" style="display:none; margin-top:10px;">
           <input type="text" id="newPlayerInput" class="form-control"
-                 placeholder="New player name…" autocomplete="off"
-                 maxlength="30">
-          <button class="btn btn-blue btn-nav" onclick="addPlayerToSession()">
+                 placeholder="New player name…" autocomplete="off" maxlength="30"
+                 onkeydown="if (event.key === 'Enter') { event.preventDefault(); addPlayerToSession(); }">
+          <button type="button" class="btn btn-blue btn-nav" onclick="addPlayerToSession()">
             ADD
           </button>
         </div>
         <div class="form-hint">
-          Add someone who wasn't listed at session start.
-        </div>
-      </div>
-
-      <!-- DQs -->
-      <div class="form-group">
-        <label class="form-label">🚫 DISQUALIFIED</label>
-        <div id="dqCheckboxes" class="dq-grid">
-          <span class="dq-empty-msg">Select players above first</span>
+          Raced against CPUs? Change a place number to the real finish
+          (up to 24th). DQ scores the race as zero.
         </div>
       </div>
 
@@ -376,15 +355,6 @@
   // Update add-race button text on load
   document.getElementById('addRaceBtn').textContent =
     `🏁 ADD RACE #${STATE.nextRaceNum}`;
-
-  // Update DQ checkboxes when any place select changes
-  for (let i = 1; i <= 8; i++) {
-    const sel = document.getElementById(`place${i}`);
-    if (sel) sel.addEventListener('change', () => {
-      rebuildPlayerSelects();
-      rebuildDqCheckboxes();
-    });
-  }
 
   // How records celebrate (a setting in the capture modal)
   STATE.fanfareStyle = {{ fanfare_style | tojson }};

@@ -2,8 +2,8 @@
 {% block title %}📊 Stats – Beerio Kart Pro{% endblock %}
 
 {% block nav_actions %}
-  <a href="{{ url_for('export_all_csv') }}" class="btn btn-blue btn-nav">
-    📥 EXPORT ALL CSV
+  <a href="{{ url_for('export_all_csv') }}" class="btn btn-blue btn-nav" title="Export everything as CSV">
+    <span class="nav-ico">📥</span><span class="nav-label">EXPORT ALL CSV</span>
   </a>
 {% endblock %}
 {% block nav_stats %}{% endblock %}
@@ -248,7 +248,7 @@
     <!-- Session header -->
     <div class="session-card-header">
       <div>
-        <div class="session-name">🏆 {{ s.name }}</div>
+        <div class="session-name">🎮 {{ s.name }}</div>
         <div class="session-meta">
           {{ s.created_at[:10] }} &nbsp;·&nbsp; {{ s.race_count }} race{{ 's' if s.race_count != 1 else '' }}
         </div>

@@ -11,20 +11,11 @@
   <div class="meta">Track your Mario Kart drinking game sessions. May the best (or worst) driver win.</div>
 </div>
 
-<!-- Action row -->
-<div style="display:flex; gap:10px; justify-content:center; margin: 20px 0; flex-wrap:wrap;">
-  <button class="btn btn-yellow" onclick="openNewSessionModal()">
-    🎮 START NEW SESSION
+<!-- One way in: NEW GAME asks which kind of night it is -->
+<div style="display:flex; justify-content:center; margin: 20px 0;">
+  <button class="btn btn-yellow btn-big" onclick="openNewGameModal()">
+    🎮 NEW GAME
   </button>
-  <button class="btn btn-green" onclick="openNewTournamentModal('tournament')">
-    🏆 NEW TOURNAMENT
-  </button>
-  <button class="btn btn-green" onclick="openNewTournamentModal('rotation')">
-    🍻 CASUAL NIGHT
-  </button>
-  <a href="{{ url_for('export_all_csv') }}" class="btn btn-blue">
-    📥 EXPORT ALL DATA
-  </a>
 </div>
 
 {% if nights %}
@@ -158,7 +149,7 @@
          data-players="{{ player_names | lower }}">
       <div class="session-card-header">
         <div>
-          <div class="session-name">🏆 {{ s.name }}</div>
+          <div class="session-name">🎮 {{ s.name }}</div>
           <div class="session-meta">{{ s.created_at[:10] }} &nbsp;·&nbsp; {{ s.race_count }} race{{ 's' if s.race_count != 1 else '' }}</div>
         </div>
         <div class="session-card-actions">
@@ -206,9 +197,42 @@
 {% else %}
   <div class="empty-state">
     <span class="insert-coin">INSERT COIN</span>
-    No sessions yet! Hit <strong>START NEW SESSION</strong> to begin.
+    No sessions yet! Hit <strong>NEW GAME</strong> to begin.
   </div>
 {% endif %}
+
+<!-- ── New Game: pick the kind of night ── -->
+<div class="modal-overlay" id="newGameModal">
+  <div class="modal-box" style="max-width:520px;">
+    <div class="modal-header">
+      <span>🎮 NEW GAME</span>
+      <button class="modal-close" onclick="closeNewGameModal()">✕</button>
+    </div>
+    <div class="modal-body game-kinds">
+      <button type="button" class="game-kind" onclick="startNewGame('session')">
+        <span class="game-kind-icon">🎮</span>
+        <span class="game-kind-text">
+          <span class="game-kind-name">QUICK SESSION</span>
+          <span class="game-kind-desc">One couch, one Switch. Just race and keep score.</span>
+        </span>
+      </button>
+      <button type="button" class="game-kind" onclick="startNewGame('rotation')">
+        <span class="game-kind-icon">🍻</span>
+        <span class="game-kind-text">
+          <span class="game-kind-name">CASUAL NIGHT</span>
+          <span class="game-kind-desc">More people than seats, or more than one Switch. Everyone rotates in, one leaderboard.</span>
+        </span>
+      </button>
+      <button type="button" class="game-kind" onclick="startNewGame('tournament')">
+        <span class="game-kind-icon">🏆</span>
+        <span class="game-kind-text">
+          <span class="game-kind-name">TOURNAMENT</span>
+          <span class="game-kind-desc">Groups, a Grand Final and a champion. 3 to 16 players.</span>
+        </span>
+      </button>
+    </div>
+  </div>
+</div>
 
 <!-- ── New Tournament Modal ── -->
 <div class="modal-overlay" id="newTournamentModal">
