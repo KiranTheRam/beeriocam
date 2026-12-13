@@ -2349,6 +2349,120 @@ def night_resume(night_id):
     return jsonify({'success': True})
 
 
+# ── Tournament dashboard (idle monitor) ───────────────────────
+# A single, non-scrolling screen for a monitor that sits beside the
+# Switches during a tournament: the run sheet, the standings, the last
+# race and the fastest lap. /dashboard follows whichever tournament is
+# running, so the monitor can be left on it across nights.
+
+def _current_tournament(conn):
+    """The tournament a wall monitor should show: the newest one still
+    in progress, else the newest one (so a finished tournament keeps
+    its champion on screen until the next one starts)."""
+    return (conn.execute(
+                "SELECT * FROM tournaments WHERE kind = 'tournament' "
+                "AND status != 'complete' "
+                'ORDER BY created_at DESC, id DESC LIMIT 1').fetchone() or
+            conn.execute(
+                "SELECT * FROM tournaments WHERE kind = 'tournament' "
+                'ORDER BY created_at DESC, id DESC LIMIT 1').fetchone())
+
+
+def _dashboard_payload(conn, trow):
+    """The tournament overview plus what the dashboard adds: the last
+    confirmed race and the fastest lap of the tournament."""
+    overview = _tournament_overview(conn, trow)
+    blocks = {b['session_id']: b for b in overview['groups']}
+    if overview['final']:
+        blocks[overview['final']['session_id']] = overview['final']
+
+    races = conn.execute(
+        'SELECT r.* FROM races r JOIN sessions s ON s.id = r.session_id '
+        "WHERE s.tournament_id = ? AND r.status = 'confirmed' "
+        'ORDER BY r.id', (trow['id'],)).fetchall()
+
+    last_race = None
+    if races:
+        row = races[-1]
+        rd = _race_display(row)
+        block = blocks.get(row['session_id'], {})
+        colors = block.get('player_colors', {})
+        title = ('GRAND FINAL' if overview['final'] and
+                 row['session_id'] == overview['final']['session_id']
+                 else f"GROUP {block.get('label', '')}".strip())
+        last_race = {
+            'id':        row['id'],
+            'track':     row['track_name'],
+            'image_url': rd['image_url'],
+            'heat':      title,
+            'race_num':  row['race_num'],
+            'places':    [{'place': place, 'player': name,
+                           'color': colors.get(name, ''),
+                           'points': POINTS.get(_place_sort_key(place), 0)}
+                          for place, name in rd['ordered_places'][:4]],
+        }
+
+    fastest = None
+    for track, rec in course_records(races).items():
+        if fastest is None or rec['time'] < fastest['time']:
+            fastest = {'track': track, **rec}
+    if fastest:
+        # Is it also the best lap ever driven on that track?
+        all_time = course_records(conn.execute(
+            "SELECT track_name, track_slug, lap_times FROM races "
+            "WHERE status = 'confirmed' AND track_name = ?",
+            (fastest['track'],)).fetchall()).get(fastest['track'])
+        fastest = {
+            'player':    fastest['player'],
+            'track':     fastest['track'],
+            'time':      _fmt_secs(fastest['time']),
+            'image_url': track_image_path(fastest['slug']),
+            'all_time':  bool(all_time and
+                              all_time['time'] >= fastest['time']),
+        }
+
+    overview['last_race'] = last_race
+    overview['fastest_lap'] = fastest
+    overview['races_done'] = len(races)
+    overview['races_total'] = (
+        sum(g['races_target'] for g in overview['groups']) +
+        (overview['final']['races_target'] if overview['final']
+         else (overview['races_per_heat'] if overview['groups'] else 0)))
+    return overview
+
+
+@app.route('/dashboard')
+@app.route('/tournaments/<int:tournament_id>/dashboard')
+@require_auth
+def tournament_dashboard(tournament_id=None):
+    """The idle-monitor view. Without an id it follows the current
+    tournament; with one it stays pinned to that tournament."""
+    if tournament_id is not None:
+        conn = get_db()
+        trow = conn.execute('SELECT * FROM tournaments WHERE id = ?',
+                            (tournament_id,)).fetchone()
+        conn.close()
+        if not trow or _is_night(trow):
+            return redirect(url_for('tournament_dashboard'))
+    return render_template('dashboard.html', pinned_id=tournament_id)
+
+
+@app.route('/dashboard/data')
+@require_auth
+def tournament_dashboard_data():
+    """Poll target for the dashboard. ?t=<id> pins a tournament;
+    otherwise this is whatever _current_tournament picks, so a new
+    tournament takes over the screen by itself."""
+    conn = get_db()
+    tid = request.args.get('t', type=int)
+    trow = (conn.execute("SELECT * FROM tournaments WHERE id = ? "
+                         "AND kind = 'tournament'", (tid,)).fetchone()
+            if tid else _current_tournament(conn))
+    payload = _dashboard_payload(conn, trow) if trow else None
+    conn.close()
+    return jsonify({'tournament': payload})
+
+
 # ── Capture settings (admin UI) ───────────────────────────────
 @app.route('/api/settings/capture-token', methods=['GET'])
 @require_admin
