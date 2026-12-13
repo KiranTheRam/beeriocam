@@ -1960,6 +1960,7 @@ body.role-viewer .admin-only { display: none !important; }
 .dash-podium li:last-child { border-bottom: none; }
 .dash-podium .dash-name { flex: 1; max-width: none; width: auto; white-space: nowrap; }
 .dash-podium .dash-pts { font-size: calc(var(--u) * .85); color: var(--green-ink); }
+.dash-podium .dash-pts.dash-dq { color: var(--red); }
 .dash-medal { width: calc(var(--u) * 1.6); text-align: center; font-family: var(--display-font); font-size: calc(var(--u) * .8); color: var(--mut); }
 .dash-last.fresh { animation: dashFresh 2.4s ease-out; }
 @keyframes dashFresh {

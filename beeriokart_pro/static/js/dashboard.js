@@ -8,7 +8,11 @@
 
 const POLL_MS = 5000;
 let _dLastJson = null;
-let _dLastRaceId = null;
+// Newest LAST RACE order key shown for this tournament. Only a newer
+// race flashes, so a deleted race revealing an older one does not look
+// like a new result. null = nothing painted yet (no flash on load).
+let _dLastKey = null;
+let _dTournamentId = null;
 
 function esc(s) {
   return String(s ?? '')
@@ -119,13 +123,18 @@ function renderSwitches(o) {
 // ── Centre: the standings that matter right now ───────────────
 function standingsTable(block, opts) {
   const slots = opts.advance && block.race_count ? (block.advance_slots || 0) : 0;
+  // With 3 groups the best runner-up also reaches the final.
+  const wc = opts.advance && block.race_count && opts.wildcard &&
+             opts.wildcard.group === block.label ? opts.wildcard : null;
   const body = rows(block).map((r, i) => {
+    const isWc = wc && i === slots && r.player === wc.player;
     const cls = [];
-    if (i < slots) cls.push('adv');
+    if (i < slots || isWc) cls.push('adv');
     if (!opts.advance && i === 0 && r.points > 0) cls.push('lead');
     let tag = '';
     if (opts.advance && block.tie && (i === slots - 1 || i === slots)) tag = '<span class="dash-tie">⚠ TIE</span>';
-    else if (i < slots) tag = '<span class="dash-adv">▲</span>';
+    else if (isWc && wc.tie) tag = '<span class="dash-tie">⚠ TIE</span>';
+    else if (i < slots || isWc) tag = '<span class="dash-adv">▲</span>';
     return `<tr class="${cls.join(' ')}"><td class="dash-rank">${i + 1}</td>` +
            `<td class="dash-name">${pdot(block.player_colors[r.player])}${esc(r.player)}</td>` +
            `<td class="dash-pts">${r.points}</td><td class="dash-wins">${r.wins}🏆</td>` +
@@ -134,13 +143,13 @@ function standingsTable(block, opts) {
   return `<table class="dash-table"><tbody>${body}</tbody></table>`;
 }
 
-function groupCard(g) {
+function groupCard(g, wildcard) {
   const prog = g.done
     ? `<span class="dash-done">${g.race_count}/${g.races_target} ✓</span>`
     : `<span class="dash-kind">${g.race_count}/${g.races_target} RACES</span>`;
   return `<div class="dash-card dash-group${g.done ? ' done' : ''}">` +
          `<div class="dash-card-head"><span>GROUP ${esc(g.label)}</span>${prog}</div>` +
-         standingsTable(g, { advance: true }) + '</div>';
+         standingsTable(g, { advance: true, wildcard }) + '</div>';
 }
 
 function renderCenter(o) {
@@ -170,7 +179,7 @@ function renderCenter(o) {
   el.innerHTML =
     `<h2 class="dash-section">📊 GROUP STANDINGS` +
     `<span class="dash-section-note">▲ goes to the Grand Final</span></h2>` +
-    `<div class="dash-groups g${n}">${o.groups.map(groupCard).join('')}</div>`;
+    `<div class="dash-groups g${n}">${o.groups.map(g => groupCard(g, (o.qualifiers || []).find(q => q.wildcard))).join('')}</div>`;
 }
 
 // ── Right: last race, fastest lap, progress ───────────────────
@@ -178,8 +187,12 @@ function renderSide(o) {
   const el = document.getElementById('dashSide');
   const lr = o.last_race;
   const medals = ['🥇', '🥈', '🥉', '4'];
+  if (o.id !== _dTournamentId) { _dTournamentId = o.id; _dLastKey = null; }
+  const fresh = !!lr && _dLastKey !== null && lr.order_key > _dLastKey;
+  if (lr && (_dLastKey === null || lr.order_key > _dLastKey)) _dLastKey = lr.order_key;
+  else if (!lr && _dLastKey === null) _dLastKey = '';
   const last = lr
-    ? `<div class="dash-card dash-last${lr.id !== _dLastRaceId && _dLastRaceId !== null ? ' fresh' : ''}">` +
+    ? `<div class="dash-card dash-last${fresh ? ' fresh' : ''}">` +
       `<div class="dash-card-head"><span>🏁 LAST RACE</span>` +
       `<span class="dash-kind">${esc(lr.heat)} · R${lr.race_num}</span></div>` +
       `<div class="dash-track"><img src="${esc(lr.image_url)}" alt="">` +
@@ -187,10 +200,10 @@ function renderSide(o) {
       `<ol class="dash-podium">${lr.places.map((p, i) =>
         `<li><span class="dash-medal">${medals[i] || i + 1}</span>` +
         `<span class="dash-name">${pdot(p.color)}${esc(p.player)}</span>` +
-        `<span class="dash-pts">+${p.points}</span></li>`).join('')}</ol></div>`
+        (p.dq ? `<span class="dash-pts dash-dq">DQ</span></li>`
+              : `<span class="dash-pts">+${p.points}</span></li>`)).join('')}</ol></div>`
     : `<div class="dash-card dash-last"><div class="dash-card-head"><span>🏁 LAST RACE</span></div>` +
       `<div class="dash-free">No races yet. Lights out soon.</div></div>`;
-  _dLastRaceId = lr ? lr.id : 0;
 
   const fl = o.fastest_lap;
   const fast = fl
@@ -219,6 +232,9 @@ function apply(data) {
   document.getElementById('dashStrip').hidden = !o;
   if (!o) {
     document.getElementById('dashName').textContent = 'BEERIO KART PRO';
+    document.getElementById('dashEmptyMsg').textContent = data.missing
+      ? 'This tournament no longer exists. Open /dashboard to follow the current one.'
+      : 'No tournament yet. Start one and it shows up here by itself.';
     return;
   }
   const main = document.getElementById('dashMain');

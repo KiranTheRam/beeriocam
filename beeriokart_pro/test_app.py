@@ -964,3 +964,86 @@ def test_tables_stay_quiet_about_nothing(client):
     page = client.get('/players/Ann').get_data(as_text=True)
     assert '>TIES<' not in page                    # nobody has tied
     assert '4th' in page and '5th' not in page     # no rows of zeroes
+
+
+# ── Dashboard ─────────────────────────────────────────────────
+def dash(c, t=None):
+    return c.get('/dashboard/data' + (f'?t={t}' if t else '')).get_json()
+
+
+def capture(c, sid, places, laps=None, track='Test Track'):
+    """A captured race, confirmed with the given track. Returns its id."""
+    body = c.post('/api/capture/race', headers={'X-Capture-Token': 'testtoken'},
+                  json={'session_id': sid, 'lap_times': laps or {},
+                        'results': {'places': places}}).get_json()
+    return body['race_id']
+
+
+def confirm(c, sid, race_id, track='Test Track'):
+    r = c.post(f'/sessions/{sid}/races/{race_id}/confirm',
+               json={'track_name': track})
+    assert r.status_code == 200
+
+
+def test_dashboard_follows_newest_tournament(client):
+    login(client)
+    assert dash(client) == {'tournament': None, 'missing': False}
+    old = make_tournament(client, name='Old').get_json()['id']   # abandoned
+    new = make_tournament(client, name='New', groups=[
+        [{'name': 'Ann'}, {'name': 'Ben'}, {'name': 'Cal'}]]).get_json()['id']
+    fid = tdata(client, new)['final']['session_id']
+    add_race(client, fid, ['Ann', 'Ben', 'Cal'])
+    assert client.post(f'/tournaments/{new}/complete', json={}).status_code == 200
+    # The crowned newer tournament keeps the screen over the abandoned one.
+    o = dash(client)['tournament']
+    assert o['id'] == new and o['status'] == 'complete'
+    assert dash(client, old)['tournament']['id'] == old
+    # A pinned, deleted tournament is reported as missing.
+    assert client.delete(f'/tournaments/{old}').get_json()['success']
+    assert dash(client, old) == {'tournament': None, 'missing': True}
+
+
+def test_dashboard_last_race_matches_standings(client):
+    login(client)
+    tid = make_tournament(client).get_json()['id']
+    ga = tdata(client, tid)['groups'][0]['session_id']
+    r = client.post(f'/sessions/{ga}/races', json={
+        'track_name': 'Test Track',
+        'results': {'places': {'1st': 'maya ', '2nd': 'Ishaan', '3rd': '',
+                               '4th': 'Chris'},
+                    'dqs': ['Ishaan']}})
+    assert r.status_code == 200
+    lr = dash(client, tid)['tournament']['last_race']
+    assert [(p['player'], p['points'], p['dq']) for p in lr['places']] == \
+        [('Maya', 15, False), ('Ishaan', 0, True), ('Chris', 8, False)]
+    assert lr['places'][0]['color']                 # canonical name → colour
+
+
+def test_dashboard_last_race_is_last_confirmed(client):
+    login(client)
+    tid = make_tournament(client).get_json()['id']
+    o = tdata(client, tid)
+    ga, gb = o['groups'][0]['session_id'], o['groups'][1]['session_id']
+    held = capture(client, ga, {'1st': 'Maya', '2nd': 'Ishaan'})
+    add_race(client, gb, ['Dylan', 'Alex', 'Jordan'])
+    assert dash(client, tid)['tournament']['last_race']['heat'] == 'GROUP B'
+    confirm(client, ga, held)                         # confirmed later
+    lr = dash(client, tid)['tournament']['last_race']
+    assert lr['id'] == held and lr['heat'] == 'GROUP A'
+
+
+def test_dashboard_all_time_record_must_beat_old_laps(client):
+    login(client)
+    sid = make_session(client, players=('P One', 'P Two'))
+    confirm(client, sid, capture(client, sid, {'1st': 'P One'},
+                                 laps={'P One': [31.0, 32.0]}))
+    tid = make_tournament(client).get_json()['id']
+    ga = tdata(client, tid)['groups'][0]['session_id']
+    rid = capture(client, ga, {'1st': 'Maya'}, laps={'Maya': [31.0]})
+    confirm(client, ga, rid)
+    fl = dash(client, tid)['tournament']['fastest_lap']
+    assert fl['player'] == 'Maya' and fl['all_time'] is False   # only ties
+    confirm(client, ga, capture(client, ga, {'1st': 'Sam'},
+                                laps={'Sam': [30.5]}))
+    fl = dash(client, tid)['tournament']['fastest_lap']
+    assert fl['player'] == 'Sam' and fl['all_time'] is True

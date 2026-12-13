@@ -229,6 +229,10 @@ def init_db():
         # Per-player lap times, JSON {player: [seconds, ...]}, captured
         # from the split-screen lap counters.
         "ALTER TABLE races ADD COLUMN lap_times TEXT NOT NULL DEFAULT ''",
+        # When the race started counting. A captured race can wait in
+        # review, so its id does not say when it was confirmed. Rows from
+        # before this column stay '' and fall back to id order.
+        "ALTER TABLE races ADD COLUMN confirmed_at TEXT NOT NULL DEFAULT ''",
     ):
         try:
             conn.execute(ddl)
@@ -481,6 +485,12 @@ def calculate_standings(races, canonical_players=None):
 
 
 # ── Lap-time stats ────────────────────────────────────────────
+def _now_precise():
+    """Local time to the microsecond, for races.confirmed_at: two races
+    confirmed in the same second must still sort in order."""
+    return datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')
+
+
 def _parse_laps(raw):
     """The lap_times column as a dict {player: [seconds, ...]}."""
     if isinstance(raw, str):
@@ -1133,8 +1143,10 @@ def add_race(session_id):
     next_num = max_row['m'] + 1
 
     conn.execute(
-        'INSERT INTO races (session_id, race_num, track_name, track_slug, results) VALUES (?,?,?,?,?)',
-        (session_id, next_num, track_name, track_slug, json.dumps(results))
+        'INSERT INTO races (session_id, race_num, track_name, track_slug, results, confirmed_at) '
+        'VALUES (?,?,?,?,?,?)',
+        (session_id, next_num, track_name, track_slug, json.dumps(results),
+         _now_precise())
     )
 
     # Auto-add new players to session's player list
@@ -2356,16 +2368,13 @@ def night_resume(night_id):
 # running, so the monitor can be left on it across nights.
 
 def _current_tournament(conn):
-    """The tournament a wall monitor should show: the newest one still
-    in progress, else the newest one (so a finished tournament keeps
-    its champion on screen until the next one starts)."""
-    return (conn.execute(
-                "SELECT * FROM tournaments WHERE kind = 'tournament' "
-                "AND status != 'complete' "
-                'ORDER BY created_at DESC, id DESC LIMIT 1').fetchone() or
-            conn.execute(
-                "SELECT * FROM tournaments WHERE kind = 'tournament' "
-                'ORDER BY created_at DESC, id DESC LIMIT 1').fetchone())
+    """The tournament a wall monitor should show: the newest one. A
+    finished tournament keeps its champion on screen until the next one
+    is created, and an older tournament abandoned mid-way never takes
+    the screen back from a newer one."""
+    return conn.execute(
+        "SELECT * FROM tournaments WHERE kind = 'tournament' "
+        'ORDER BY created_at DESC, id DESC LIMIT 1').fetchone()
 
 
 def _dashboard_payload(conn, trow):
@@ -2376,10 +2385,12 @@ def _dashboard_payload(conn, trow):
     if overview['final']:
         blocks[overview['final']['session_id']] = overview['final']
 
+    # Confirmation order, so a captured race that sat in review shows
+    # as the last race when it is finally confirmed.
     races = conn.execute(
         'SELECT r.* FROM races r JOIN sessions s ON s.id = r.session_id '
         "WHERE s.tournament_id = ? AND r.status = 'confirmed' "
-        'ORDER BY r.id', (trow['id'],)).fetchall()
+        'ORDER BY r.confirmed_at, r.id', (trow['id'],)).fetchall()
 
     last_race = None
     if races:
@@ -2387,19 +2398,34 @@ def _dashboard_payload(conn, trow):
         rd = _race_display(row)
         block = blocks.get(row['session_id'], {})
         colors = block.get('player_colors', {})
+        # Same name matching and DQ rule as calculate_standings, so the
+        # podium agrees with the standings beside it.
+        canon = {p.lower(): p for p in block.get('players', [])}
+        res = rd['results'] if isinstance(rd['results'], dict) else {}
+        dqs = {d.strip().lower() for d in (res.get('dqs') or [])}
+        places = []
+        for place, name in rd['ordered_places']:
+            if not name or not name.strip():
+                continue
+            name = canon.get(name.strip().lower(), name.strip())
+            dq = name.lower() in dqs
+            places.append({'place': place, 'player': name, 'dq': dq,
+                           'color': colors.get(name, ''),
+                           'points': 0 if dq else
+                           POINTS.get(_place_sort_key(place), 0)})
         title = ('GRAND FINAL' if overview['final'] and
                  row['session_id'] == overview['final']['session_id']
                  else f"GROUP {block.get('label', '')}".strip())
         last_race = {
             'id':        row['id'],
+            # Sorts in confirmation order; the page flashes only a key
+            # newer than any it has shown.
+            'order_key': f"{row['confirmed_at']}#{row['id']:010d}",
             'track':     row['track_name'],
             'image_url': rd['image_url'],
             'heat':      title,
             'race_num':  row['race_num'],
-            'places':    [{'place': place, 'player': name,
-                           'color': colors.get(name, ''),
-                           'points': POINTS.get(_place_sort_key(place), 0)}
-                          for place, name in rd['ordered_places'][:4]],
+            'places':    places[:4],
         }
 
     fastest = None
@@ -2407,18 +2433,20 @@ def _dashboard_payload(conn, trow):
         if fastest is None or rec['time'] < fastest['time']:
             fastest = {'track': track, **rec}
     if fastest:
-        # Is it also the best lap ever driven on that track?
-        all_time = course_records(conn.execute(
-            "SELECT track_name, track_slug, lap_times FROM races "
-            "WHERE status = 'confirmed' AND track_name = ?",
-            (fastest['track'],)).fetchall()).get(fastest['track'])
+        # A record only if it beats every lap driven on that track
+        # outside this tournament; equalling an old record is not one.
+        prior = course_records(conn.execute(
+            'SELECT r.track_name, r.track_slug, r.lap_times FROM races r '
+            'JOIN sessions s ON s.id = r.session_id '
+            "WHERE r.status = 'confirmed' AND r.track_name = ? "
+            'AND (s.tournament_id IS NULL OR s.tournament_id != ?)',
+            (fastest['track'], trow['id'])).fetchall()).get(fastest['track'])
         fastest = {
             'player':    fastest['player'],
             'track':     fastest['track'],
             'time':      _fmt_secs(fastest['time']),
             'image_url': track_image_path(fastest['slug']),
-            'all_time':  bool(all_time and
-                              all_time['time'] >= fastest['time']),
+            'all_time':  prior is None or fastest['time'] < prior['time'],
         }
 
     overview['last_race'] = last_race
@@ -2460,7 +2488,10 @@ def tournament_dashboard_data():
             if tid else _current_tournament(conn))
     payload = _dashboard_payload(conn, trow) if trow else None
     conn.close()
-    return jsonify({'tournament': payload})
+    # A pinned page whose tournament was deleted says so, rather than
+    # promising that the next tournament will appear on its own.
+    return jsonify({'tournament': payload,
+                    'missing': bool(tid and not trow)})
 
 
 # ── Capture settings (admin UI) ───────────────────────────────
@@ -2758,12 +2789,13 @@ def capture_race():
 
     cur = conn.execute(
         'INSERT INTO races (session_id, race_num, track_name, track_slug, '
-        'results, status, captured, total_times, captured_at, lap_times) '
-        'VALUES (?,?,?,?,?,?,?,?,?,?)',
+        'results, status, captured, total_times, captured_at, lap_times, '
+        'confirmed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
         (session_id, race_num, track_name or 'Unknown Track', track_slug,
          json.dumps(results), status, 1, json.dumps(total_times),
          datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-         json.dumps(lap_times))
+         json.dumps(lap_times),
+         _now_precise() if status == 'confirmed' else '')
     )
     race_id = cur.lastrowid
     conn.commit()
@@ -2863,8 +2895,9 @@ def confirm_race(session_id, race_id):
 
     conn.execute(
         "UPDATE races SET status = 'confirmed', race_num = ?, track_name = ?, "
-        "track_slug = ?, results = ? WHERE id = ?",
-        (next_num, track_name, track_slug, json.dumps(results), race_id)
+        "track_slug = ?, results = ?, confirmed_at = ? WHERE id = ?",
+        (next_num, track_name, track_slug, json.dumps(results),
+         _now_precise(), race_id)
     )
 
     # The confirmed track names the tooltip crop captured with this race,
