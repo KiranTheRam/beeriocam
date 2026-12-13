@@ -83,7 +83,7 @@
       {% for t in titles %}
         <tr>
           <td>👑 {{ t.tournament }}</td>
-          <td class="mut-cell" style="text-align:right;">{{ t.date }}</td>
+          <td class="mut-cell" style="text-align:right;">{{ t.date | nice_date }}</td>
         </tr>
       {% endfor %}
     </tbody>
@@ -97,12 +97,14 @@
 <h2 class="section-title">📊 FINISHING POSITIONS</h2>
 <div class="card" style="margin-bottom:24px;">
   {% set medals = {1:'🥇',2:'🥈',3:'🥉'} %}
-  {% for pos in range(1, 9) %}
+  {# Down to the lowest place this player has finished in (at least
+     4th), instead of always listing eight rows of mostly zeroes. #}
+  {% for pos in range(1, ([4, pos_dist.keys() | max] | max) + 1) %}
     {% set count = pos_dist.get(pos, 0) %}
     {% set bar_pct = (count / max_count * 100) | int if max_count > 0 else 0 %}
     <div class="pos-dist-row">
       <div class="pos-dist-label">
-        {{ medals[pos] if pos in medals else pos ~ 'th' }}
+        {{ medals[pos] if pos in medals else pos | ordinal }}
       </div>
       <div class="pos-dist-bar">
         {% if count > 0 %}
@@ -210,13 +212,12 @@
         <th class="num">RACES</th>
         <th class="num">WINS</th>
         <th class="num">LOSSES</th>
-        <th class="num hide-sm">TIES</th>
+        {% if h2h_has_ties %}<th class="num hide-sm">TIES</th>{% endif %}
         <th class="num">WIN%</th>
       </tr>
     </thead>
     <tbody>
       {% for h in h2h_list %}
-        {% set ties = h.races - h.wins - h.losses %}
         {% set h_win_pct = (h.wins / h.races * 100) | round(0) | int if h.races > 0 else 0 %}
         <tr>
           <td class="player-name">
@@ -228,7 +229,7 @@
           <td class="num">{{ h.races }}</td>
           <td class="num wins-cell">{{ h.wins }}</td>
           <td class="num dqs-cell">{{ h.losses }}</td>
-          <td class="num mut-cell hide-sm">{{ ties }}</td>
+          {% if h2h_has_ties %}<td class="num mut-cell hide-sm">{{ h.ties }}</td>{% endif %}
           <td class="num" style="font-weight:800; color:{% if h_win_pct >= 50 %}var(--green-ink){% else %}var(--red){% endif %};">
             {{ h_win_pct }}%
           </td>
@@ -268,7 +269,7 @@
           {% endif %}
         </td>
         <td class="num mut-cell hide-sm">
-          {{ sh.created_at[:10] if sh.created_at else '-' }}
+          {{ sh.created_at | nice_date if sh.created_at else '-' }}
         </td>
         <td class="num">{{ sh.races }}</td>
         <td class="num points-cell">{{ sh.points }}</td>

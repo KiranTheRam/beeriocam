@@ -41,7 +41,7 @@
 {% endif %}
 <div class="session-meta-bar">
   <div class="session-stats">
-    <span>📅 {{ session.created_at[:10] }}</span>
+    <span>📅 {{ session.created_at | nice_date }}</span>
     <span>🏁 <span id="raceCount">{{ races|length }}</span> RACE{{ 'S' if races|length != 1 else '' }}</span>
     <span>👥 <span id="playerCount">{{ players_list|length }}</span> PLAYER{{ 'S' if players_list|length != 1 else '' }}</span>
     <span class="watcher-badge" id="watcherBadge"
@@ -210,8 +210,8 @@
                   {% if rank <= 3 %}<span>{{ medals[rank-1] }}</span>{% endif %}
                 </td>
                 <td class="points-cell"><span class="pts-value">{{ stats.points }}</span> <span class="pts-label">PTS</span></td>
-                <td class="wins-cell">{{ stats.wins }} 🏆</td>
-                <td class="dqs-cell">{{ stats.dqs ~ ' 🚫' if stats.dqs > 0 else '-' }}</td>
+                <td class="wins-cell">{% if stats.wins > 0 %}{{ stats.wins }} 🏆{% else %}<span class="none">-</span>{% endif %}</td>
+                <td class="dqs-cell">{% if stats.dqs > 0 %}{{ stats.dqs }} 🚫{% else %}<span class="none">-</span>{% endif %}</td>
               </tr>
             {% endfor %}
           {% else %}
@@ -238,13 +238,18 @@
       <div class="dc-legend" id="drunkCurveLegend"></div>
     </div>
 
-    <!-- Points legend (rendered from the live POINTS table) -->
-    <div class="legend">
-      {% for pos, pts in points_legend %}
-        <span class="chip">{{ pos }} · {{ pts }}</span>
-      {% endfor %}
-      <span class="chip chip-dq">🚫 DQ · 0</span>
-    </div>
+    <!-- Points legend (from the live POINTS table), folded away: it
+         is reference, not something to read every race. Only the
+         places this session can reach are listed. -->
+    <details class="legend-box">
+      <summary>POINTS PER PLACE</summary>
+      <div class="legend">
+        {% for pos, pts in points_legend %}
+          <span class="chip">{{ pos }} · {{ pts }}</span>
+        {% endfor %}
+        <span class="chip chip-dq">🚫 DQ · 0</span>
+      </div>
+    </details>
 
     <!-- Export button -->
     <div style="margin-top:16px;">

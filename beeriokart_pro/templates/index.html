@@ -29,7 +29,7 @@
     <div>
       <div class="session-name">🍻 {{ n.name }}</div>
       <div class="session-meta">
-        {{ n.created_at[:10] }} &nbsp;·&nbsp; {{ n.all_players|length }} players
+        {{ n.created_at | nice_date }} &nbsp;·&nbsp; {{ n.all_players|length }} players
         · round {{ n.round }} · {{ n.total_races }} race{{ 's' if n.total_races != 1 else '' }}
         · ranked by {{ 'average' if n.ranking == 'average' else 'total' }} points
       </div>
@@ -79,7 +79,7 @@
     <div>
       <div class="session-name">🏆 {{ t.name }}</div>
       <div class="session-meta">
-        {{ t.created_at[:10] }} &nbsp;·&nbsp; {{ t.all_players|length }} players
+        {{ t.created_at | nice_date }} &nbsp;·&nbsp; {{ t.all_players|length }} players
         · {% if t.groups %}{{ t.groups|length }} groups{% else %}final only{% endif %}
         · {{ t.races_per_heat }} races each
       </div>
@@ -150,7 +150,7 @@
       <div class="session-card-header">
         <div>
           <div class="session-name">🎮 {{ s.name }}</div>
-          <div class="session-meta">{{ s.created_at[:10] }} &nbsp;·&nbsp; {{ s.race_count }} race{{ 's' if s.race_count != 1 else '' }}</div>
+          <div class="session-meta">{{ s.created_at | nice_date }} &nbsp;·&nbsp; {{ s.race_count }} race{{ 's' if s.race_count != 1 else '' }}</div>
         </div>
         <div class="session-card-actions">
           <a href="{{ url_for('session_detail', session_id=s.id) }}" class="btn btn-green btn-nav">

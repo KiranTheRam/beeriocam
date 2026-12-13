@@ -128,6 +128,28 @@ POINTS = {
 PLAYER_COLORS = ['#f5b81d', '#2b6bf3', '#e8442a', '#27b76d']
 
 
+MONTHS = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+          'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
+
+
+@app.template_filter('nice_date')
+def nice_date(value):
+    """'2026-12-13 19:04:11' -> 'Dec 13', with the year added only when
+    it is not this year. Anything that is not a date is shown as is."""
+    text = str(value or '')
+    try:
+        year, month, day = (int(part) for part in text[:10].split('-'))
+        label = f'{MONTHS[month - 1]} {day}'
+    except (ValueError, IndexError):
+        return text[:10]
+    return label if year == datetime.now().year else f'{label}, {year}'
+
+
+@app.template_filter('ordinal')
+def ordinal_filter(n):
+    return _ordinal(int(n))
+
+
 def _ordinal(n):
     if 10 <= n % 100 <= 20:
         suffix = 'th'
@@ -136,11 +158,16 @@ def _ordinal(n):
     return f'{n}{suffix}'
 
 
-def points_legend():
+def points_legend(max_place=None):
     """The points table as display rows, adjacent equal values grouped:
-    [('1st', 15), ('2nd', 12), ..., ('6th–7th', 6), ..., ('20th–24th', 1)]."""
+    [('1st', 15), ('2nd', 12), ..., ('6th–7th', 6), ..., ('20th–24th', 1)].
+    With `max_place`, the table stops at the group holding that place,
+    so a four-player couch is not shown what 24th is worth."""
     groups = []
     for pos in sorted(POINTS):
+        if max_place and pos > max_place and (
+                not groups or groups[-1][1] >= max_place):
+            break
         if groups and groups[-1][2] == POINTS[pos] and groups[-1][1] == pos - 1:
             groups[-1][1] = pos
         else:
@@ -976,7 +1003,13 @@ def session_detail(session_id):
                            tracks_json=json.dumps(tracks),
                            players_json=json.dumps(players_list),
                            player_colors=player_colors,
-                           points_legend=points_legend(),
+                           # Only the places this session can reach:
+                           # its head count, or lower if a race against
+                           # CPUs recorded one.
+                           points_legend=points_legend(max(
+                               [4, len(players_list)] +
+                               [_place_sort_key(pos) for rd in races_display
+                                for pos, _ in rd['ordered_places']])),
                            fastlap=_fastest_lap(races_display),
                            drunk_curve=_drunk_curve(races_display),
                            watcher=watcher_online(session_id),
@@ -3103,6 +3136,8 @@ def player_stats(player_name):
                 h2h[other_pk]['losses'] += 1
 
     h2h_list = sorted(h2h.values(), key=lambda x: -x['races'])
+    for entry in h2h_list:
+        entry['ties'] = entry['races'] - entry['wins'] - entry['losses']
 
     # ── Session history ──
     session_map     = {s['id']: dict(s) for s in all_sessions}
@@ -3191,6 +3226,7 @@ def player_stats(player_name):
                            best_tracks=best_tracks,
                            worst_tracks=worst_tracks,
                            h2h_list=h2h_list,
+                           h2h_has_ties=any(e['ties'] for e in h2h_list),
                            best_laps=best_laps,
                            session_history=session_history_list,
                            recent_races=recent_races,
