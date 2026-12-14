@@ -106,6 +106,9 @@ DEFAULT_FPS = 30
 
 # Consecutive failed frame reads tolerated before treating the device as lost.
 READ_RETRY_LIMIT = 30
+# Once lost, how often to try opening it again. The watcher keeps trying
+# until it is quit: a bumped cable should cost seconds, not the night.
+RECONNECT_EVERY = 2.0
 
 # Capture backends differ per OS: DirectShow on Windows, AVFoundation
 # on macOS, Video4Linux on Linux. "any" lets OpenCV pick, as a last resort.
@@ -141,6 +144,7 @@ class UILink:
     def __init__(self):
         self.stop = threading.Event()
         self.request_capture = False
+        self.request_undo = False
         self.request_screenshot = False
         self.request_record_toggle = False
         self.recording = False     # set by the capture loop
@@ -420,6 +424,49 @@ def open_capture(index, backend, width, height, fps):
     raise WatcherError(_OPEN_FAILED)
 
 
+class DeviceLink:
+    """The open capture device, plus what it takes to open it again.
+
+    Reads and settings pass straight through to the OpenCV capture.
+    reopen() is for when the stick drops out: it tries the same index
+    first, then looks the device up by name, since an unplugged stick
+    can come back under a different number."""
+
+    def __init__(self, cap, index, device_name, backend, width, height,
+                 fps):
+        self.cap = cap
+        self.index = index
+        self.device_name = device_name
+        self.backend = backend
+        self.size = (width, height, fps)
+
+    def __getattr__(self, name):
+        return getattr(self.cap, name)
+
+    def reopen(self):
+        """One attempt to get the device back. True on success."""
+        try:
+            self.cap.release()
+        except Exception:
+            pass
+        candidates = [self.index]
+        try:
+            devices = list_devices()
+        except WatcherError:
+            devices = []
+        named = [i for i, n in enumerate(devices)
+                 if n and n == self.device_name and i != self.index]
+        candidates += named
+        for index in candidates:
+            try:
+                self.cap = open_capture(index, self.backend, *self.size)
+            except WatcherError:
+                continue
+            self.index = index
+            return True
+        return False
+
+
 def open_failure_message(index, device_name, devices):
     """Explain an open failure as either a busy device or a missing one."""
     if 0 <= index < len(devices):
@@ -594,7 +641,15 @@ def draw_capture_banner(frame, flow):
     cv2.addWeighted(shade, 0.65, region, 0.35, 0, region)
 
     font = cv2.FONT_HERSHEY_SIMPLEX
-    title = f"RACE CAPTURED  ->  proposed race {posted['race_id']}"
+    last = flow.last_race or {}
+    title = {
+        "sending": "RACE CAPTURED  ->  sending...",
+        "queued": "RACE CAPTURED  ->  app unreachable, queued",
+        "proposed": f"RACE CAPTURED  ->  proposed race {posted['race_id']}",
+        "confirmed": f"RACE CAPTURED  ->  race {posted['race_id']} confirmed",
+        "undone": "RACE TAKEN BACK",
+        "undoing": "RACE TAKEN BACK",
+    }.get(last.get("state"), "RACE CAPTURED")
     (tw, _), _ = cv2.getTextSize(title, font, 0.8, 2)
     cv2.putText(frame, title, ((width - tw) // 2, y0 + 30), font, 0.8,
                 (255, 255, 255), 2, cv2.LINE_AA)
@@ -722,13 +777,14 @@ def run_preview(cap, device_name, mirror, flow=None, ui=None):
         window_open = False
 
     fail_streak = 0
+    lost_at = None      # when the device dropped out, while reconnecting
     frames = 0
     measured_fps = 0.0
     last_tick = time.perf_counter()
     recorder = ClipRecorder(log=say)
 
     if flow:
-        keys = "q/ESC quit   s shot   r capture now   v record"
+        keys = "q/ESC quit   s shot   r capture now   u undo   v record"
         say("Preview running. Auto-capture is "
             + ("ON" if flow.autodetect else "OFF, press r to capture")
             + ".")
@@ -740,12 +796,45 @@ def run_preview(cap, device_name, mirror, flow=None, ui=None):
         ok, frame = cap.read()
         if not ok or frame is None:
             fail_streak += 1
-            if fail_streak > READ_RETRY_LIMIT:
+            if fail_streak <= READ_RETRY_LIMIT:
+                continue
+            if not hasattr(cap, "reopen"):
                 raise WatcherError(
                     "Lost the capture device - was it unplugged?"
                 )
+            if lost_at is None:
+                lost_at = time.monotonic()
+                say("Lost the capture device - reconnecting. Check the "
+                    "ShadowCast's USB and HDMI cables.")
+                if ui:
+                    ui.fps = 0.0
+                    ui.mode_line = "DEVICE LOST"
+            if flow:
+                flow.status = "capture device lost - reconnecting..."
+            if cap.reopen():
+                say(f"Capture device back after "
+                    f"{time.monotonic() - lost_at:.0f}s.")
+                lost_at = None
+                fail_streak = 0
+                continue
+            # Keep the window responsive while waiting, so q still quits.
+            deadline = time.monotonic() + RECONNECT_EVERY
+            quit_now = False
+            while time.monotonic() < deadline:
+                if ui and ui.stop.is_set():
+                    break
+                if window_open:
+                    if (cv2.waitKey(50) & 0xFF) in (ord("q"), 27):
+                        quit_now = True
+                        break
+                else:
+                    time.sleep(0.05)
+            if quit_now:
+                break
             continue
         fail_streak = 0
+        if flow and flow.status.startswith("capture device lost"):
+            flow.status = "watching"
 
         # Measured frame rate, refreshed about twice a second.
         frames += 1
@@ -773,6 +862,9 @@ def run_preview(cap, device_name, mirror, flow=None, ui=None):
             if ui.request_capture and flow:
                 ui.request_capture = False
                 flow.capture(frame, manual=True)
+            if ui.request_undo and flow:
+                ui.request_undo = False
+                flow.undo_last()
 
         # The preview window is optional; capture runs regardless. With
         # an HDMI splitter feeding the TV, nobody needs a second screen.
@@ -820,6 +912,8 @@ def run_preview(cap, device_name, mirror, flow=None, ui=None):
             recorder.toggle(frame, measured_fps)
         if key == ord("r") and flow:
             flow.capture(frame, manual=True)
+        if key == ord("u") and flow:
+            flow.undo_last()
 
         # Also exit cleanly if the window's X button was clicked.
         if cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_VISIBLE) < 1:
@@ -956,6 +1050,7 @@ def build_flow(config, client, session, args, log=print, follow=None):
         log(f"{len(templates)} track name(s) known so far.")
 
     from vision.claude_helper import helper_from_config
+    from poster import RacePoster
     helper = helper_from_config(config, log=log)
 
     flow = CaptureFlow(reader, client, session, detector, character_map,
@@ -966,7 +1061,10 @@ def build_flow(config, client, session, args, log=print, follow=None):
                        lap_reader=lap_reader,
                        track_scanner=TrackScanner(),
                        track_matcher=TrackMatcher(templates),
-                       helper=helper)
+                       helper=helper, poster=RacePoster(client))
+    if flow.poster.pending:
+        log(f"{flow.poster.pending} race(s) from last time are still in "
+            "the outbox - sending them now.")
 
     mapped = ", ".join(f"P{n}={name}" for n, name in sorted(number_map.items()))
     if follow is not None:
@@ -1098,8 +1196,11 @@ def main(argv=None):
             return 0
 
         try:
-            cap = open_capture(index, BACKENDS[args.backend],
-                               args.width, args.height, args.fps)
+            cap = DeviceLink(
+                open_capture(index, BACKENDS[args.backend],
+                             args.width, args.height, args.fps),
+                index, device_name, BACKENDS[args.backend],
+                args.width, args.height, args.fps)
         except WatcherError as exc:
             if str(exc) == _OPEN_FAILED:
                 raise WatcherError(

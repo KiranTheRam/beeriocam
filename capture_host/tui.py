@@ -14,7 +14,7 @@ status, the player-colour roster, an event log, and the tunable
 settings, adjustable with the arrow keys while the watcher runs.
 
 The video itself stays in the OpenCV preview window; a terminal is the
-wrong place for 1080p30. Both surfaces accept the same q/s/r keys.
+wrong place for 1080p30. Both surfaces accept the same q/s/r/u keys.
 """
 
 import json
@@ -51,6 +51,17 @@ SETTINGS = [
     ("show_preview",    "Show the preview window", None, None, None),
 ]
 DETECTOR_KEYS = {"stable_fraction", "stable_seconds"}
+
+# How the last race's state reads on the dashboard.
+LAST_RACE_STATE = {
+    "sending":   ("sending...", "bold dark_orange"),
+    "queued":    ("app unreachable, queued", "bold yellow"),
+    "proposed":  ("waiting for review", "bold cyan"),
+    "confirmed": ("auto-confirmed", "bold green"),
+    "undoing":   ("taking back...", "bold dark_orange"),
+    "undone":    ("taken back", "grey62"),
+    "rejected":  ("refused by the app", "bold red"),
+}
 UI_KEYS = {"show_preview"}   # live on the UI link, not the flow
 
 PREVIEW_ONLY = "Preview only, just show the feed, capture nothing"
@@ -171,6 +182,7 @@ class DashboardScreen(Screen):
         Binding("s", "screenshot", "Screenshot"),
         Binding("v", "record", "Record clip"),
         Binding("r", "capture_now", "Capture now"),
+        Binding("u", "undo", "Undo last race"),
         Binding("w", "save_config", "Save config"),
         Binding("up", "select(-1)", "Setting", show=False),
         Binding("down", "select(1)", "Setting", show=False),
@@ -186,6 +198,7 @@ class DashboardScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Static(id="status")
         yield Static(id="players")
+        yield Static(id="lastrace")
         yield Static(id="config")
         yield Static(id="events")
         yield Footer()
@@ -193,6 +206,7 @@ class DashboardScreen(Screen):
     def on_mount(self):
         self.query_one("#status").border_title = "watcher"
         self.query_one("#players").border_title = "players"
+        self.query_one("#lastrace").border_title = "last race"
         self.query_one("#config").border_title = "settings"
         self.query_one("#events").border_title = "events"
         self.set_interval(0.25, self.refresh_panels)
@@ -205,6 +219,7 @@ class DashboardScreen(Screen):
             return
         self.query_one("#status", Static).update(self._status_text())
         self.query_one("#players", Static).update(self._players_text())
+        self.query_one("#lastrace", Static).update(self._last_race_text())
         self.query_one("#config", Static).update(self._config_text())
         self.query_one("#events", Static).update(self._events_text())
 
@@ -226,6 +241,41 @@ class DashboardScreen(Screen):
                     f"({flow.detector.static_fraction * 100:.0f}% still)\n",
                     style=style)
         text.append(f"capture   {flow.status}")
+        waiting = flow.poster.pending
+        if waiting:
+            text.append(f"\noutbox    {waiting} race(s) waiting for the app",
+                        style="bold yellow")
+        return text
+
+    def _last_race_text(self):
+        last = self.app.flow.last_race
+        if last is None:
+            return Text("nothing posted yet", style="grey62")
+        number_by_name = {name.lower(): n
+                          for n, name in self.app.flow.number_map.items()}
+        text = Text()
+        text.append(f"{last['at']}  ")
+        state, style = LAST_RACE_STATE.get(last["state"],
+                                           (last["state"], "white"))
+        text.append(state, style=style)
+        if last["race_id"]:
+            text.append(f"  race {last['race_id']}")
+        text.append(f"  {last['track'] or 'track not set'}"
+                    f"  read by {last['via']}", style="grey62")
+        text.append("\n")
+        for place, name in sorted(
+                last["places"].items(),
+                key=lambda kv: int("".join(c for c in kv[0]
+                                           if c.isdigit()))):
+            number = number_by_name.get(name.lower())
+            text.append(f" {place} {name} ",
+                        style=f"bold black on "
+                              f"{PLAYER_HEX.get(number, 'grey50')}")
+            text.append(" ")
+        if last["state"] not in ("undone", "undoing", "rejected"):
+            text.append("  u undoes it", style="grey62")
+        if last.get("detail") and last["state"] in ("queued", "rejected"):
+            text.append(f"\n{last['detail']}", style="grey62")
         return text
 
     def _players_text(self):
@@ -314,6 +364,9 @@ class DashboardScreen(Screen):
     def action_capture_now(self):
         self.app.ui.request_capture = True
 
+    def action_undo(self):
+        self.app.ui.request_undo = True
+
     def action_quit_watcher(self):
         self.app.ui.stop.set()
         self.app.exit()
@@ -331,8 +384,9 @@ class WatcherTUI(App):
     #connect-note { margin: 1 2; color: $warning; }
     #session-help { margin: 1 2; }
     #session-list { margin: 0 2; }
-    #status  { height: 7; border: round $primary; padding: 0 1; }
+    #status  { height: 8; border: round $primary; padding: 0 1; }
     #players { height: 3; border: round $primary; padding: 0 1; }
+    #lastrace { height: 5; border: round $primary; padding: 0 1; }
     #config  { height: 10; border: round $primary; padding: 0 1; }
     #events  { height: 1fr; border: round $primary; padding: 0 1; }
     """

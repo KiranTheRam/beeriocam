@@ -249,6 +249,7 @@ local. Each call costs under a cent on Sonnet 5.5; set `model` to
 - `q` or `ESC`, quit.
 - `s`, save a timestamped PNG into `screenshots/`.
 - `r`, capture the current frame now (a manual override of auto-detect).
+- `u`, undo: take back the race that just posted (see below).
 - Drag the window edges to resize it.
 
 While capturing, the terminal becomes a live dashboard (pass `--no-tui`
@@ -256,6 +257,10 @@ for plain output):
 
 - **watcher**: device, frame rate, detector state, last capture result.
 - **players**: the session's roster as coloured P1–P4 chips.
+- **last race**: the most recent race, its finishing order in player
+  colours, the track, what read it (colours, Claude, or lap timing) and
+  where it stands: sending, waiting for review, auto-confirmed, queued
+  because the app is unreachable, or taken back.
 - **settings**: pick with ↑/↓, adjust with ←/→; changes apply to the
   running watcher immediately. Press `w` to write them to config.json.
   `Show the preview window` turns the video window off entirely,
@@ -274,8 +279,25 @@ The preview window shows the same essentials over the video:
   capture is obvious without leaving the couch (the `Beep when a race
   posts` setting turns it off).
 
-The `q` (quit), `s` (screenshot), and `r` (capture now) keys work in
-both the dashboard and the preview window.
+The `q` (quit), `s` (screenshot), `r` (capture now) and `u` (undo) keys
+work in both the dashboard and the preview window.
+
+### When things go wrong mid-night
+
+- **The app is unreachable** (Wi-Fi drop, the app restarting): races
+  are not lost. Each one is written to `outbox.json` before it is sent
+  and retried with a growing wait until the app answers, across
+  watcher restarts too. The dashboard shows how many are waiting.
+  Sending happens off the video loop, so a slow network never stalls
+  the preview or the lap timing. A race is never posted twice, even
+  when a reply is lost on the way back.
+- **The capture device drops out** (a bumped cable, the stick
+  unplugged): the watcher says so and keeps trying to reopen it every
+  couple of seconds, finding it again even if it comes back under a
+  different device number. Nothing to restart.
+- **A race read wrong**: press `u` within 15 minutes to take it back.
+  A race still in the outbox is simply cancelled. After that, delete it
+  on the session page as usual.
 
 ### Options
 
@@ -313,6 +335,7 @@ python read_frame.py screenshots\some_capture.png   # what does the reader see?
 python read_frame.py screenshots                    # ...in every saved frame
 python test_color_reader.py                         # regression test over the archive
 python test_claude_helper.py                        # Claude helper, against a fake API
+python test_watcher.py                              # outbox, undo, reconnect, dashboard
 ```
 
 `test_color_reader.py` treats every PNG in `screenshots/` as a fixture:

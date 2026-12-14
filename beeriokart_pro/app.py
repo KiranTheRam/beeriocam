@@ -7,7 +7,7 @@ import hmac
 import secrets
 import sqlite3
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import wraps
 import jwt
 import requests
@@ -266,6 +266,9 @@ def init_db():
         # review, so its id does not say when it was confirmed. Rows from
         # before this column stay '' and fall back to id order.
         "ALTER TABLE races ADD COLUMN confirmed_at TEXT NOT NULL DEFAULT ''",
+        # The watcher's own id for a post. A post it retries after a
+        # network failure carries the same id, so it never lands twice.
+        "ALTER TABLE races ADD COLUMN capture_id TEXT NOT NULL DEFAULT ''",
     ):
         try:
             conn.execute(ddl)
@@ -1559,26 +1562,32 @@ def update_race(session_id, race_id):
     })
 
 
-@app.route('/sessions/<int:session_id>/races/<int:race_id>', methods=['DELETE'])
-@require_kart
-def delete_race(session_id, race_id):
+def _remove_race(conn, session_id, race_id):
+    """Delete a race and its capture files, renumber the session's
+    confirmed races, and commit."""
     for path in (capture_image_path(race_id), track_hint_path(race_id)):
         try:
             os.remove(path)
         except OSError:
             pass  # manual race, or the file was never sent
-    conn = get_db()
-    conn.execute('DELETE FROM races WHERE id = ? AND session_id = ?', (race_id, session_id))
-
+    conn.execute('DELETE FROM races WHERE id = ? AND session_id = ?',
+                 (race_id, session_id))
     remaining = conn.execute(
         "SELECT id FROM races WHERE session_id = ? AND status = 'confirmed' "
         "ORDER BY race_num",
         (session_id,)
     ).fetchall()
     for i, row in enumerate(remaining, 1):
-        conn.execute('UPDATE races SET race_num = ? WHERE id = ?', (i, row['id']))
-
+        conn.execute('UPDATE races SET race_num = ? WHERE id = ?',
+                     (i, row['id']))
     conn.commit()
+
+
+@app.route('/sessions/<int:session_id>/races/<int:race_id>', methods=['DELETE'])
+@require_kart
+def delete_race(session_id, race_id):
+    conn = get_db()
+    _remove_race(conn, session_id, race_id)
 
     races_raw    = conn.execute(
         "SELECT * FROM races WHERE session_id = ? AND status = 'confirmed' "
@@ -3063,6 +3072,7 @@ def capture_race():
     track_slug  = (data.get('track_slug') or '').strip()
     frame_jpeg  = data.get('frame_jpeg') or ''
     track_hint  = data.get('track_hint') or ''
+    capture_id  = str(data.get('capture_id') or '').strip()[:64]
 
     if not session_id:
         return jsonify({'error': 'session_id is required'}), 400
@@ -3075,6 +3085,18 @@ def capture_race():
     if not sess:
         conn.close()
         return jsonify({'error': 'Session not found'}), 404
+
+    if capture_id:
+        # A retry of a post that did arrive (the reply was what got
+        # lost): answer as before instead of adding the race again.
+        seen = conn.execute(
+            'SELECT id, status FROM races WHERE capture_id = ?',
+            (capture_id,)).fetchone()
+        if seen:
+            conn.close()
+            return jsonify({'success': True, 'race_id': seen['id'],
+                            'status': seen['status'], 'missing_players': [],
+                            'duplicate': True})
 
     # Session players the capture did not see (case-insensitive).
     read_names = {str(n).strip().lower()
@@ -3101,12 +3123,12 @@ def capture_race():
     cur = conn.execute(
         'INSERT INTO races (session_id, race_num, track_name, track_slug, '
         'results, status, captured, total_times, captured_at, lap_times, '
-        'confirmed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+        'confirmed_at, capture_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
         (session_id, race_num, track_name or 'Unknown Track', track_slug,
          json.dumps(results), status, 1, json.dumps(total_times),
          datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
          json.dumps(lap_times),
-         _now_precise() if status == 'confirmed' else '')
+         _now_precise() if status == 'confirmed' else '', capture_id)
     )
     race_id = cur.lastrowid
     conn.commit()
@@ -3134,6 +3156,39 @@ def capture_race():
 
     return jsonify({'success': True, 'race_id': race_id,
                     'status': status, 'missing_players': missing})
+
+
+# How long after posting the watcher may take a race back. Long enough
+# to notice a wrong read on the dashboard, short enough that the token
+# cannot be used to rewrite a night's results after the fact.
+CAPTURE_UNDO_MINUTES = 15
+
+
+@app.route('/api/capture/race/<int:race_id>/undo', methods=['POST'])
+@require_capture_token
+def capture_undo_race(race_id):
+    """Take back a race the watcher just posted (the dashboard's undo
+    key). Only captured races, and only for a short while after."""
+    conn = get_db()
+    race = conn.execute(
+        'SELECT id, session_id, captured, captured_at FROM races '
+        'WHERE id = ?', (race_id,)).fetchone()
+    if not race:
+        conn.close()
+        return jsonify({'error': 'Race not found'}), 404
+    try:
+        posted = datetime.strptime(race['captured_at'], '%Y-%m-%d %H:%M:%S')
+    except (TypeError, ValueError):
+        posted = None
+    if (not race['captured'] or posted is None
+            or datetime.now() - posted
+            > timedelta(minutes=CAPTURE_UNDO_MINUTES)):
+        conn.close()
+        return jsonify({'error': 'Too late to undo from the watcher; '
+                                 'delete it in the app'}), 409
+    _remove_race(conn, race['session_id'], race_id)
+    conn.close()
+    return jsonify({'success': True})
 
 
 @app.route('/sessions/<int:session_id>/races/<int:race_id>/reopen', methods=['POST'])
