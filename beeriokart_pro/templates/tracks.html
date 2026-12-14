@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}🗺️ Tracks – Beerio Kart Pro{% endblock %}
+
+{% block nav_actions %}
+  <a href="{{ url_for('stats') }}" class="btn btn-blue btn-nav" title="Back to stats">
+    <span class="nav-ico">📊</span><span class="nav-label">← STATS</span>
+  </a>
+{% endblock %}
+{% block nav_stats %}{% endblock %}
+
+{% block content %}
+
+<div class="page-header">
+  <h1>🗺️ TRACKS</h1>
+  <div class="meta">{{ tracks | length }} track{{ 's' if tracks | length != 1 else '' }} raced</div>
+</div>
+
+{% if not tracks %}
+<div class="empty-state">
+  <span class="insert-coin">INSERT COIN</span>
+  No confirmed races yet.
+</div>
+{% else %}
+<div class="card card-flush">
+  <div class="table-scroll-card">
+  <table class="data-table">
+    <thead>
+      <tr><th>TRACK</th><th class="num">RACES</th><th class="num">RECORD LAP</th><th>HOLDER</th></tr>
+    </thead>
+    <tbody>
+      {% for t in tracks %}
+      <tr>
+        <td>
+          <a class="track-cell" href="{{ url_for('track_detail', track_name=t.track) }}">
+            <img src="{{ track_image(t.slug) }}" data-slug="{{ t.slug or 'unknown' }}"
+                 onerror="trackImgError(this)" alt="{{ t.track }}">
+            <span>{{ t.track }}</span>
+          </a>
+        </td>
+        <td class="num">{{ t.count }}</td>
+        <td class="num points-cell">{{ ('⚡ ' ~ t.record.time) if t.record else '-' }}</td>
+        <td class="player-name">{{ t.record.player if t.record else '' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+{% endif %}
+
+{% endblock %}

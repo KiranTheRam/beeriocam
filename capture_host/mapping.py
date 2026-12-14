@@ -73,7 +73,7 @@ def map_results(read_result, character_map, number_map, log=print):
         seen_positions.add(position)
         places[ordinal(position)] = person
 
-    # dqs / penalties are out of scope for Phase 1 but kept so the payload
-    # matches the shape the Flask app and standings logic expect.
+    # dqs and penalties start empty (the capture flow may add a suggested
+    # DQ) so the payload matches the shape the app's standings expect.
     results = {"places": places, "dqs": [], "penalties": {}}
     return results, {}

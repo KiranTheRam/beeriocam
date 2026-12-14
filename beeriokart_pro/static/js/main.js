@@ -1581,6 +1581,9 @@ function pendingCardHTML(race) {
     ? esc(race.track_name)
     : '<span style="color:var(--mut);">Track not set. Choose on review</span>';
 
+  const note = race.review_note
+    ? `<div class="race-warn">⚠ ${esc(race.review_note)}</div>`
+    : '';
   const missing = (race.missing_players || []).length
     ? `<div class="race-warn">⚠ not read: ${esc(race.missing_players.join(', '))}.
        Check before confirming</div>`
@@ -1606,6 +1609,7 @@ function pendingCardHTML(race) {
     <div class="race-info">
       <div class="track-name">${trackName}</div>
       <div class="race-places pending-places">${placeStr}</div>
+      ${note}
       ${missing}
       ${times}
     </div>
@@ -1746,6 +1750,7 @@ function startSessionPolling() {
   _knownPending   = new Set(dom.pending.map(Number));
   _knownConfirmed = new Set(dom.confirmed.map(Number));
   setInterval(pollSessionState, 5000);
+  window.onLiveChange?.(pollSessionState);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') pollSessionState();
   });

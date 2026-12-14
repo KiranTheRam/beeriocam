@@ -490,6 +490,7 @@ async function pollTournamentState() {
 
 function startTournamentPolling() {
   setInterval(pollTournamentState, 5000);
+  window.onLiveChange?.(pollTournamentState);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') pollTournamentState();
   });

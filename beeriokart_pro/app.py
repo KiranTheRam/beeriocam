@@ -6,6 +6,7 @@ import io
 import hmac
 import secrets
 import sqlite3
+import threading
 import time
 from datetime import datetime, timedelta
 from functools import wraps
@@ -269,6 +270,9 @@ def init_db():
         # The watcher's own id for a post. A post it retries after a
         # network failure carries the same id, so it never lands twice.
         "ALTER TABLE races ADD COLUMN capture_id TEXT NOT NULL DEFAULT ''",
+        # Why the watcher wants a human to look (e.g. a suggested DQ),
+        # shown on the review card.
+        "ALTER TABLE races ADD COLUMN review_note TEXT NOT NULL DEFAULT ''",
     ):
         try:
             conn.execute(ddl)
@@ -3073,6 +3077,7 @@ def capture_race():
     frame_jpeg  = data.get('frame_jpeg') or ''
     track_hint  = data.get('track_hint') or ''
     capture_id  = str(data.get('capture_id') or '').strip()[:64]
+    review_note = str(data.get('review_note') or '').strip()[:300]
 
     if not session_id:
         return jsonify({'error': 'session_id is required'}), 400
@@ -3123,12 +3128,14 @@ def capture_race():
     cur = conn.execute(
         'INSERT INTO races (session_id, race_num, track_name, track_slug, '
         'results, status, captured, total_times, captured_at, lap_times, '
-        'confirmed_at, capture_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+        'confirmed_at, capture_id, review_note) '
+        'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
         (session_id, race_num, track_name or 'Unknown Track', track_slug,
          json.dumps(results), status, 1, json.dumps(total_times),
          datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
          json.dumps(lap_times),
-         _now_precise() if status == 'confirmed' else '', capture_id)
+         _now_precise() if status == 'confirmed' else '', capture_id,
+         review_note)
     )
     race_id = cur.lastrowid
     conn.commit()
@@ -3401,6 +3408,356 @@ def export_all_csv():
         mimetype='text/csv',
         headers={'Content-Disposition': 'attachment; filename=beerio_all_sessions.csv'},
     )
+
+
+# ── Live updates ──────────────────────────────────────────────
+# Every successful write bumps a counter; open pages hold an
+# EventSource on /events and refresh the moment it moves, instead of
+# waiting for their next poll. The polls stay as the fallback. In
+# memory: the app is a single process, and a restart just reconnects.
+_change = {'version': 0}
+_change_cond = threading.Condition()
+# Writes that change nothing anyone is looking at.
+_QUIET_ENDPOINTS = {'capture_heartbeat', 'login', 'logout'}
+EVENTS_STREAM_SECONDS = 300   # then the browser reconnects by itself
+EVENTS_PING_SECONDS = 15
+
+
+def bump_change():
+    with _change_cond:
+        _change['version'] += 1
+        _change_cond.notify_all()
+
+
+@app.after_request
+def _note_change(resp):
+    if (request.method in ('POST', 'PATCH', 'PUT', 'DELETE')
+            and resp.status_code < 400
+            and request.endpoint not in _QUIET_ENDPOINTS):
+        bump_change()
+    return resp
+
+
+@app.route('/events')
+@require_auth
+def live_events():
+    """Server-sent events: one `data: <version>` line whenever anything
+    changes, a comment ping in between (which also notices a closed
+    tab), and a clean end after a few minutes so no thread is held
+    forever."""
+    def stream():
+        with _change_cond:
+            seen = _change['version']
+        yield f'retry: 3000\ndata: {seen}\n\n'
+        deadline = time.monotonic() + EVENTS_STREAM_SECONDS
+        while time.monotonic() < deadline:
+            with _change_cond:
+                _change_cond.wait_for(lambda: _change['version'] != seen,
+                                      timeout=EVENTS_PING_SECONDS)
+                now = _change['version']
+            if now != seen:
+                seen = now
+                yield f'data: {now}\n\n'
+            else:
+                yield ': ping\n\n'
+    return Response(stream(), mimetype='text/event-stream',
+                    headers={'Cache-Control': 'no-cache',
+                             'X-Accel-Buffering': 'no'})
+
+
+# ── Recap: one event at a glance ──────────────────────────────
+def _place_num(place_str):
+    try:
+        return int(''.join(c for c in place_str if c.isdigit()))
+    except ValueError:
+        return None
+
+
+def _event_recap(conn, session_ids, canonical=None, ranking='points'):
+    """Everything the recap page shows for a set of sessions (one plain
+    session, or every table of a night or heat of a tournament): the
+    podium, awards, records broken, and the tracks played."""
+    rows = []
+    if session_ids:
+        marks = ','.join('?' * len(session_ids))
+        rows = conn.execute(
+            f"SELECT * FROM races WHERE status = 'confirmed' "
+            f"AND session_id IN ({marks}) ORDER BY id",
+            list(session_ids)).fetchall()
+    races = [_race_display(r) for r in rows]
+    _annotate_lap_feats(conn, races)
+
+    standings = calculate_standings(rows, canonical_players=canonical)
+    table = []
+    for name, st in standings:
+        st = dict(st)
+        st['player'] = name
+        st['avg_points'] = (round(st['points'] / st['races'], 1)
+                            if st['races'] else 0)
+        table.append(st)
+    if ranking == 'average':
+        table.sort(key=lambda t: (-t['avg_points'], -t['wins']))
+    else:
+        table.sort(key=lambda t: (-t['points'], -t['wins']))
+
+    awards = []
+    most_races = max((t['races'] for t in table), default=0)
+
+    def award(icon, title, player, detail):
+        awards.append({'icon': icon, 'title': title, 'player': player,
+                       'detail': detail})
+
+    if table:
+        top = max(table, key=lambda t: (t['wins'], -t['races']))
+        if top['wins']:
+            award('🏆', 'MOST WINS', top['player'],
+                  f"{top['wins']} win{'s' if top['wins'] != 1 else ''}")
+    fast = _fastest_lap(races)
+    if fast:
+        award('⚡', 'FASTEST LAP', fast['player'],
+              f"{fast['time']} on {fast['track']}")
+    regulars = [t for t in table if t['avg_position']
+                and t['races'] * 2 >= most_races]
+    if regulars:
+        best = min(regulars, key=lambda t: t['avg_position'])
+        award('🎯', 'BEST AVERAGE FINISH', best['player'],
+              f"avg {best['avg_position']}")
+
+    # Longest run of consecutive race wins, in race order.
+    streak, best_streak, holder = {}, 0, None
+    for rd in races:
+        dqs = {d.lower() for d in rd['results'].get('dqs', [])}
+        winner = next((name for pos, name in rd['ordered_places']
+                       if _place_num(pos) == 1
+                       and name.lower() not in dqs), None)
+        for name in list(streak):
+            if name != (winner or '').lower():
+                streak[name] = 0
+        if winner:
+            key = winner.lower()
+            streak[key] = streak.get(key, 0) + 1
+            if streak[key] > best_streak:
+                best_streak, holder = streak[key], winner
+    if best_streak >= 2:
+        award('🔥', 'HOT STREAK', holder, f"{best_streak} wins in a row")
+
+    if table:
+        thirsty = max(table, key=lambda t: t['dqs'])
+        if thirsty['dqs']:
+            award('🍺', 'MOST DQS', thirsty['player'],
+                  f"{thirsty['dqs']} DQ{'s' if thirsty['dqs'] != 1 else ''}")
+
+    feats = [f for rd in races for f in rd['feats']]
+    records = [f for f in feats if f['kind'] == 'record']
+    pbs = [f for f in feats if f['kind'] == 'pb']
+
+    tracks = {}
+    for rd in races:
+        name = rd['track_name']
+        if not name or name == 'Unknown Track':
+            continue
+        entry = tracks.setdefault(name, {'track': name, 'count': 0,
+                                         'slug': rd['track_slug']})
+        entry['count'] += 1
+    tracks = sorted(tracks.values(), key=lambda t: -t['count'])
+
+    return {
+        'race_count': len(races),
+        'standings': table,
+        'podium': table[:3],
+        'awards': awards,
+        'records': records,
+        'pb_count': len(pbs),
+        'tracks': tracks,
+        'ranking': ranking,
+    }
+
+
+def _render_recap(recap, title, kicker, back_url, date='', champion=''):
+    return render_template('recap.html', recap=recap, title=title,
+                           kicker=kicker, back_url=back_url, date=date,
+                           champion=champion)
+
+
+@app.route('/sessions/<int:session_id>/recap')
+@require_auth
+def session_recap(session_id):
+    conn = get_db()
+    sess = conn.execute('SELECT * FROM sessions WHERE id = ?',
+                        (session_id,)).fetchone()
+    if not sess:
+        conn.close()
+        return redirect(url_for('stats'))
+    recap = _event_recap(conn, [session_id],
+                         canonical=json.loads(sess['players'] or '[]'))
+    conn.close()
+    return _render_recap(recap, sess['name'], 'GAME NIGHT RECAP',
+                         url_for('session_detail', session_id=session_id),
+                         date=(sess['created_at'] or '')[:10])
+
+
+def _tournament_recap(tournament_id, night):
+    conn = get_db()
+    trow = conn.execute('SELECT * FROM tournaments WHERE id = ?',
+                        (tournament_id,)).fetchone()
+    if not trow or _is_night(trow) != night:
+        conn.close()
+        return redirect(url_for('stats'))
+    sessions = conn.execute(
+        'SELECT id, players FROM sessions WHERE tournament_id = ?',
+        (tournament_id,)).fetchall()
+    canonical = []
+    for row in sessions:
+        for name in json.loads(row['players'] or '[]'):
+            if name.lower() not in {c.lower() for c in canonical}:
+                canonical.append(name)
+    recap = _event_recap(conn, [r['id'] for r in sessions],
+                         canonical=canonical,
+                         ranking=trow['ranking'] if night else 'points')
+    conn.close()
+    if night:
+        return _render_recap(recap, trow['name'], 'CASUAL NIGHT RECAP',
+                             url_for('night_detail', night_id=tournament_id),
+                             date=(trow['created_at'] or '')[:10])
+    return _render_recap(
+        recap, trow['name'], 'TOURNAMENT RECAP',
+        url_for('tournament_detail', tournament_id=tournament_id),
+        date=(trow['created_at'] or '')[:10],
+        champion=trow['champion'] if trow['status'] == 'complete' else '')
+
+
+@app.route('/nights/<int:night_id>/recap')
+@require_auth
+def night_recap(night_id):
+    return _tournament_recap(night_id, night=True)
+
+
+@app.route('/tournaments/<int:tournament_id>/recap')
+@require_auth
+def tournament_recap(tournament_id):
+    return _tournament_recap(tournament_id, night=False)
+
+
+# ── Tracks ────────────────────────────────────────────────────
+@app.route('/tracks')
+@require_auth
+def tracks_index():
+    """Every track ever raced, with play count and course record."""
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT * FROM races WHERE status = 'confirmed' "
+        "AND track_name != 'Unknown Track'").fetchall()
+    conn.close()
+    records = course_records(rows)
+    tracks = {}
+    for race in rows:
+        entry = tracks.setdefault(race['track_name'], {
+            'track': race['track_name'], 'slug': race['track_slug'],
+            'count': 0, 'record': None})
+        entry['count'] += 1
+        entry['slug'] = entry['slug'] or race['track_slug']
+    for name, rec in records.items():
+        if name in tracks:
+            tracks[name]['record'] = {'time': _fmt_secs(rec['time']),
+                                      'player': rec['player']}
+    listing = sorted(tracks.values(), key=lambda t: (-t['count'], t['track']))
+    return render_template('tracks.html', tracks=listing)
+
+
+@app.route('/tracks/<path:track_name>')
+@require_auth
+def track_detail(track_name):
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT r.*, s.name AS session_name, s.created_at AS session_date "
+        "FROM races r JOIN sessions s ON s.id = r.session_id "
+        "WHERE r.status = 'confirmed' AND lower(r.track_name) = ? "
+        "ORDER BY r.id", (track_name.lower(),)).fetchall()
+    conn.close()
+    if not rows:
+        return render_template('track.html', track=track_name,
+                               not_found=True)
+    name = rows[-1]['track_name']
+    slug = next((r['track_slug'] for r in reversed(rows) if r['track_slug']),
+                '')
+
+    # Per player: races, wins, average finish, points per race, best lap.
+    players = {}
+    for row in rows:
+        results = json.loads(row['results'] or '{}')
+        dqs = {d.lower() for d in results.get('dqs', [])}
+        for pos, who in results.get('places', {}).items():
+            who = (who or '').strip()
+            if not who:
+                continue
+            p = players.setdefault(who.lower(), {
+                'player': who, 'races': 0, 'wins': 0, 'points': 0,
+                'positions': [], 'best_lap': None, 'dqs': 0})
+            p['races'] += 1
+            num = _place_num(pos)
+            if who.lower() in dqs:
+                p['dqs'] += 1
+            elif num:
+                p['positions'].append(num)
+                p['points'] += POINTS.get(num, 0)
+                if num == 1:
+                    p['wins'] += 1
+        for who, laps in _parse_laps(row['lap_times']).items():
+            vals = [lap for lap in laps if isinstance(lap, (int, float))]
+            if not vals:
+                continue
+            p = players.setdefault(who.strip().lower(), {
+                'player': who.strip(), 'races': 0, 'wins': 0, 'points': 0,
+                'positions': [], 'best_lap': None, 'dqs': 0})
+            if p['best_lap'] is None or min(vals) < p['best_lap']:
+                p['best_lap'] = min(vals)
+    table = []
+    for p in players.values():
+        if not p['races']:
+            continue
+        pos = p.pop('positions')
+        p['avg_position'] = round(sum(pos) / len(pos), 1) if pos else None
+        p['avg_points'] = round(p['points'] / p['races'], 1)
+        p['best_lap_str'] = _fmt_secs(p['best_lap']) if p['best_lap'] else ''
+        table.append(p)
+    table.sort(key=lambda p: (-p['wins'], -p['avg_points']))
+
+    # How the course record came down over time.
+    # One entry per race that lowered it, and only when the new time
+    # reads differently from the last one shown.
+    history, best = [], None
+    for row in rows:
+        race_best = min(((lap, who.strip())
+                         for who, laps in _parse_laps(row['lap_times']).items()
+                         for lap in laps if isinstance(lap, (int, float))),
+                        default=None)
+        if race_best is None or (best is not None and race_best[0] >= best):
+            continue
+        best = race_best[0]
+        shown = _fmt_secs(best)
+        entry = {'time': shown, 'player': race_best[1],
+                 'date': (row['session_date'] or '')[:10],
+                 'session': row['session_name']}
+        if history and history[-1]['time'] == shown:
+            history[-1] = entry
+        else:
+            history.append(entry)
+    history.reverse()
+
+    recent = []
+    for row in reversed(rows[-10:]):
+        rd = _race_display(row)
+        recent.append({'session': row['session_name'],
+                       'session_id': row['session_id'],
+                       'date': (row['session_date'] or '')[:10],
+                       'places': rd['ordered_places']})
+
+    return render_template('track.html', track=name, slug=slug,
+                           plays=len(rows), players=table,
+                           history=history, recent=recent,
+                           first=(rows[0]['session_date'] or '')[:10],
+                           last=(rows[-1]['session_date'] or '')[:10],
+                           not_found=False)
 
 
 @app.route('/stats')

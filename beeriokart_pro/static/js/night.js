@@ -422,6 +422,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (!window.NIGHT_SEED) return;
   applyNightData(window.NIGHT_SEED);
   setInterval(pollNightState, 5000);
+  window.onLiveChange?.(pollNightState);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') pollNightState();
   });

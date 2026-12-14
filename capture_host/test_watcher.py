@@ -180,6 +180,38 @@ def test_undo_frees_the_same_order_to_post_again():
     assert list(app.races.values()) == [PLACES]
 
 
+# ── suggested DQ ──────────────────────────────────────────────
+def test_no_finish_suggests_a_dq_and_forces_review():
+    from vision.lap_reader import LapSession
+    app = FakeApp()
+    sent = []
+    app.post_capture_orig = app.post_capture
+
+    def capture(session_id, results, **kw):
+        sent.append((results, kw))
+        return app.post_capture_orig(session_id, results, **kw)
+    app.post_capture = capture
+    flow = make_flow(app)
+    flow.lap_session = LapSession()
+    for event in [("race_start", 0, 0.0), ("lap", 1, 30.0), ("lap", 2, 31.0),
+                  ("lap", 1, 60.0), ("finish", 1, 90.0), ("race_end", 0, 95.0)]:
+        flow.lap_session.feed(*event)
+    flow._post(read(), FRAME)
+    results, kw = sent[0]
+    assert results["dqs"] == ["Ben"]
+    assert kw["needs_review"] is True
+    assert "Ben" in kw["review_note"]
+
+
+def test_nobody_finished_suggests_nothing():
+    from vision.lap_reader import LapSession
+    session = LapSession()
+    for event in [("race_start", 0, 0.0), ("lap", 1, 30.0), ("lap", 2, 31.0),
+                  ("race_end", 0, 95.0)]:
+        session.feed(*event)
+    assert session.no_finish() == []
+
+
 # ── reconnect ─────────────────────────────────────────────────
 class FakeCap:
     """Delivers `frames` good frames, then nothing until reopened."""

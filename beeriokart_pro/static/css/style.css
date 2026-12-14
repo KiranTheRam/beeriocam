@@ -1985,3 +1985,62 @@ body.role-viewer .admin-only { display: none !important; }
 @media (prefers-reduced-motion: reduce) {
   .dash-last.fresh { animation: none; }
 }
+
+/* ── Recap ─────────────────────────────────────────────────── */
+.recap-marquee { text-align: center; }
+.recap-kicker {
+  position: relative; font-family: var(--display-font); font-size: 10px;
+  color: var(--mut); letter-spacing: 2px; margin-bottom: 10px;
+}
+.recap-meta { position: relative; color: var(--ink); margin-top: 8px; font-size: var(--fs-meta); }
+.recap-champion {
+  text-align: center; font-family: var(--display-font); font-size: 14px;
+  color: var(--yellow); text-shadow: 0 0 12px rgba(255, 208, 37, .4);
+  margin: 18px 0 6px;
+}
+.recap-podium {
+  display: flex; justify-content: center; align-items: flex-end;
+  gap: 14px; margin: 28px 0 32px;
+}
+.podium-step {
+  flex: 0 1 180px; text-align: center; color: var(--ink);
+  text-decoration: none;
+}
+.podium-medal { font-size: 32px; }
+.podium-name { font-weight: 800; font-size: 17px; margin-top: 4px; overflow-wrap: anywhere; }
+.podium-score { color: var(--mut); font-size: var(--fs-meta); margin-bottom: 8px; }
+.podium-block {
+  font-family: var(--display-font); font-size: 26px; color: #05060d;
+  border: var(--bd); border-radius: var(--rad) var(--rad) 0 0;
+  box-shadow: var(--sh); display: flex; align-items: center;
+  justify-content: center;
+}
+.podium-1 .podium-block { height: 150px; background: var(--yellow); }
+.podium-2 .podium-block { height: 110px; background: #c9d1e8; }
+.podium-3 .podium-block { height: 80px;  background: #e0904a; }
+.recap-awards {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 0 14px;
+}
+.recap-award { display: flex; gap: 12px; align-items: center; }
+.award-icon { font-size: 28px; }
+.award-title { font-family: var(--display-font); font-size: 9px; color: var(--yellow); letter-spacing: 1px; }
+.award-player { font-weight: 800; font-size: 17px; margin-top: 4px; }
+.award-detail, .recap-mut { color: var(--mut); font-size: var(--fs-meta); }
+.recap-record { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.recap-record:last-child { border-bottom: 0; }
+.recap-record a, .track-cell, .player-name a { color: inherit; text-decoration: none; }
+.recap-record a:hover, a.track-cell:hover span, .player-name a:hover { color: var(--yellow); }
+.recap-share { text-align: center; margin: 24px 0 8px; }
+
+/* ── Track page ────────────────────────────────────────────── */
+.track-header { display: flex; align-items: center; gap: 18px; }
+.track-hero {
+  width: 140px; height: 80px; object-fit: cover; border: var(--bd);
+  border-radius: var(--rad); box-shadow: var(--sh); flex: none;
+}
+@media (max-width: 600px) {
+  .track-hero { width: 96px; height: 56px; }
+  .podium-name { font-size: 14px; }
+}
+.session-meta-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }

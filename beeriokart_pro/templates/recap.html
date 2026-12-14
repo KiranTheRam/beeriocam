@@ -1,0 +1,157 @@
+{% extends "base.html" %}
+{% block title %}🎬 {{ title }} recap – Beerio Kart Pro{% endblock %}
+
+{% block nav_actions %}
+  <a href="{{ back_url }}" class="btn btn-blue btn-nav" title="Back">
+    <span class="nav-ico">←</span><span class="nav-label">← BACK</span>
+  </a>
+{% endblock %}
+
+{% block content %}
+
+<div class="marquee recap-marquee">
+  <div class="recap-kicker">{{ kicker }}</div>
+  <h1>{{ title }}</h1>
+  <div class="recap-meta">
+    {% if date %}{{ date }} · {% endif %}{{ recap.race_count }} race{{ 's' if recap.race_count != 1 else '' }}
+    · {{ recap.standings | length }} player{{ 's' if recap.standings | length != 1 else '' }}
+  </div>
+</div>
+
+{% if not recap.race_count %}
+<div class="empty-state">
+  <span class="insert-coin">NO RACES YET</span>
+  Confirm a race and the recap fills itself in.
+</div>
+{% else %}
+
+{% if champion %}
+<div class="recap-champion">👑 CHAMPION · {{ champion }}</div>
+{% endif %}
+
+<!-- Podium: 2nd, 1st, 3rd -->
+<div class="recap-podium">
+  {% set order = [1, 0, 2] %}
+  {% for i in order if i < recap.podium | length %}
+    {% set p = recap.podium[i] %}
+    <a class="podium-step podium-{{ i + 1 }}"
+       href="{{ url_for('player_stats', player_name=p.player) }}">
+      <div class="podium-medal">{{ ['🥇', '🥈', '🥉'][i] }}</div>
+      <div class="podium-name">{{ p.player }}</div>
+      <div class="podium-score">
+        {% if recap.ranking == 'average' %}{{ p.avg_points }} avg{% else %}{{ p.points }} pts{% endif %}
+      </div>
+      <div class="podium-block">{{ i + 1 }}</div>
+    </a>
+  {% endfor %}
+</div>
+
+{% if recap.awards %}
+<h2 class="section-title">🏅 AWARDS</h2>
+<div class="recap-awards">
+  {% for a in recap.awards %}
+  <div class="card recap-award">
+    <div class="award-icon">{{ a.icon }}</div>
+    <div>
+      <div class="award-title">{{ a.title }}</div>
+      <div class="award-player">{{ a.player }}</div>
+      <div class="award-detail">{{ a.detail }}</div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if recap.records or recap.pb_count %}
+<h2 class="section-title">⏱ RECORDS BROKEN</h2>
+<div class="card">
+  {% for r in recap.records %}
+    <div class="recap-record">
+      <span class="award-icon">🚨</span>
+      <b>{{ r.player }}</b> set the course record on
+      <a href="{{ url_for('track_detail', track_name=r.track) }}">{{ r.track }}</a>:
+      <span class="points-cell">{{ r.time }}</span>
+    </div>
+  {% endfor %}
+  {% if recap.pb_count %}
+    <div class="recap-record recap-mut">
+      Plus {{ recap.pb_count }} personal best{{ 's' if recap.pb_count != 1 else '' }}.
+    </div>
+  {% endif %}
+</div>
+{% endif %}
+
+<div class="grid-2col">
+  <div>
+    <h2 class="section-title">📋 FINAL STANDINGS</h2>
+    <div class="card card-flush">
+      <div class="table-scroll-card">
+      <table class="data-table">
+        <thead>
+          <tr><th>#</th><th>PLAYER</th><th class="num">PTS</th>
+              <th class="num">AVG</th><th class="num">WINS</th>
+              <th class="num">RACES</th></tr>
+        </thead>
+        <tbody>
+          {% for p in recap.standings %}
+          <tr class="{{ 'row-first' if loop.first else '' }}">
+            <td>{{ loop.index }}</td>
+            <td class="player-name">
+              <a href="{{ url_for('player_stats', player_name=p.player) }}">{{ p.player }}</a>
+            </td>
+            <td class="num points-cell">{{ p.points }}</td>
+            <td class="num">{{ p.avg_points }}</td>
+            <td class="num">{{ p.wins }}</td>
+            <td class="num">{{ p.races }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div>
+    </div>
+  </div>
+
+  {% if recap.tracks %}
+  <div>
+    <h2 class="section-title">🗺️ TRACKS PLAYED</h2>
+    <div class="card card-flush">
+      <div class="table-scroll-card">
+      <table class="data-table">
+        <thead><tr><th>TRACK</th><th class="num">RACES</th></tr></thead>
+        <tbody>
+          {% for t in recap.tracks %}
+          <tr>
+            <td>
+              <a class="track-cell" href="{{ url_for('track_detail', track_name=t.track) }}">
+                <img src="{{ track_image(t.slug) }}" data-slug="{{ t.slug or 'unknown' }}"
+                     onerror="trackImgError(this)" alt="{{ t.track }}">
+                <span>{{ t.track }}</span>
+              </a>
+            </td>
+            <td class="num">{{ t.count }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+</div>
+
+<div class="recap-share">
+  <button class="btn btn-yellow" onclick="shareRecapImage()">📸 SAVE AS IMAGE</button>
+</div>
+
+<script id="recapData" type="application/json">{{ {
+  'title': title, 'kicker': kicker, 'date': date, 'champion': champion,
+  'races': recap.race_count, 'ranking': recap.ranking,
+  'podium': recap.podium, 'awards': recap.awards, 'records': recap.records,
+} | tojson }}</script>
+{% endif %}
+
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/recap.js') }}"></script>
+{% endblock %}

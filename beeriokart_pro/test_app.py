@@ -387,6 +387,23 @@ def test_capture_retry_with_same_id_does_not_duplicate(client):
         [first.get_json()['race_id']]
 
 
+def test_capture_review_note_shows_on_the_pending_race(client):
+    login(client)
+    sid = make_session(client)
+    hdrs = {'X-Capture-Token': 'testtoken'}
+    client.post('/api/capture/race', headers=hdrs, json={
+        'session_id': sid, 'needs_review': True,
+        'review_note': 'No finish seen for P Two: suggested DQ.',
+        'results': {'places': {'1st': 'P One', '2nd': 'P Two'},
+                    'dqs': ['P Two'], 'penalties': {}},
+    })
+    pending = client.get(f'/sessions/{sid}/data').get_json()['pending'][0]
+    assert pending['review_note'].startswith('No finish seen')
+    assert pending['results']['dqs'] == ['P Two']
+    assert 'suggested DQ' in client.get(f'/sessions/{sid}').get_data(
+        as_text=True)
+
+
 def test_capture_undo(client, monkeypatch):
     login(client)
     sid = make_session(client)
@@ -1324,3 +1341,121 @@ def test_dashboard_all_time_record_must_beat_old_laps(client):
                                 laps={'Sam': [30.5]}))
     fl = dash(client, tid)['tournament']['fastest_lap']
     assert fl['player'] == 'Sam' and fl['all_time'] is True
+
+
+# ── Recap and track pages ─────────────────────────────────────
+def _captured(c, sid, places, track, laps):
+    """Post a captured race with lap times and confirm it."""
+    hdrs = {'X-Capture-Token': 'testtoken'}
+    rid = c.post('/api/capture/race', headers=hdrs, json={
+        'session_id': sid, 'lap_times': laps,
+        'results': {'places': places, 'dqs': [], 'penalties': {}},
+    }).get_json()['race_id']
+    r = c.post(f'/sessions/{sid}/races/{rid}/confirm',
+               json={'track_name': track})
+    assert r.status_code == 200
+    return rid
+
+
+def test_session_recap(client):
+    login(client)
+    sid = make_session(client, players=('Ann', 'Ben'))
+    _captured(client, sid, {'1st': 'Ann', '2nd': 'Ben'}, 'Crown City',
+              {'Ann': [40.0, 39.5], 'Ben': [41.0, 40.2]})
+    _captured(client, sid, {'1st': 'Ann', '2nd': 'Ben'}, 'Crown City',
+              {'Ann': [39.0, 38.1], 'Ben': [40.0, 40.0]})
+    _captured(client, sid, {'1st': 'Ben', '2nd': 'Ann'}, 'Desert Hills',
+              {'Ann': [50.0], 'Ben': [49.0]})
+    page = client.get(f'/sessions/{sid}/recap').get_data(as_text=True)
+    assert 'GAME NIGHT RECAP' in page
+    assert 'MOST WINS' in page and 'HOT STREAK' in page
+    assert 'FASTEST LAP' in page and '38.1' in page
+    assert 'set the course record on' in page       # 38.1 beat 39.5
+    assert 'Desert Hills' in page
+    assert 'recapData' in page
+
+    # Viewers can read recaps too.
+    login(client, 'stats')
+    assert client.get(f'/sessions/{sid}/recap').status_code == 200
+
+
+def test_empty_recap_and_unknown_event(client):
+    login(client)
+    sid = make_session(client)
+    assert 'NO RACES YET' in client.get(
+        f'/sessions/{sid}/recap').get_data(as_text=True)
+    assert client.get('/sessions/999/recap').status_code == 302
+    assert client.get('/nights/999/recap').status_code == 302
+
+
+def test_night_recap_covers_every_table(client):
+    login(client)
+    night = make_night(client, players=4).get_json()
+    nid = night.get('id') or int(night['redirect'].rstrip('/').split('/')[-1])
+    conn = beerio.get_db()
+    sids = [r['id'] for r in conn.execute(
+        'SELECT id FROM sessions WHERE tournament_id = ?', (nid,))]
+    players = [json.loads(r['players']) for r in conn.execute(
+        'SELECT players FROM sessions WHERE tournament_id = ?', (nid,))]
+    conn.close()
+    assert sids
+    first = players[0]
+    add_race(client, sids[0], first)
+    page = client.get(f'/nights/{nid}/recap').get_data(as_text=True)
+    assert 'CASUAL NIGHT RECAP' in page and first[0] in page
+    # A night id is not a tournament.
+    assert client.get(f'/tournaments/{nid}/recap').status_code == 302
+
+
+def test_track_pages(client):
+    login(client)
+    sid = make_session(client, players=('Ann', 'Ben'))
+    _captured(client, sid, {'1st': 'Ann', '2nd': 'Ben'}, 'Crown City',
+              {'Ann': [40.0], 'Ben': [41.0]})
+    _captured(client, sid, {'1st': 'Ben', '2nd': 'Ann'}, 'Crown City',
+              {'Ann': [39.0], 'Ben': [38.5]})
+
+    index = client.get('/tracks').get_data(as_text=True)
+    assert 'Crown City' in index and '38.5' in index
+
+    page = client.get('/tracks/Crown City').get_data(as_text=True)
+    assert 'raced 2 times' in page
+    assert 'RECORD HISTORY' in page
+    # Newest record first: Ben 38.5, then Ann 40.0 before it.
+    assert page.index('38.5') < page.index('40.0')
+    # Track names match case-insensitively.
+    assert client.get('/tracks/crown city').status_code == 200
+    assert 'No confirmed races' in client.get(
+        '/tracks/Nowhere').get_data(as_text=True)
+
+    # Linked from the stats page.
+    assert '/tracks/Crown%20City' in client.get('/stats').get_data(
+        as_text=True)
+
+
+# ── Live updates ──────────────────────────────────────────────
+def test_writes_push_a_change_event(client, monkeypatch):
+    monkeypatch.setattr(beerio, 'EVENTS_PING_SECONDS', 0.05)
+    login(client)
+    resp = client.get('/events', buffered=False)
+    assert resp.mimetype == 'text/event-stream'
+    chunks = iter(resp.response)
+    first = next(chunks).decode()
+    assert first.startswith('retry: 3000\ndata: ')
+    version = int(first.split('data: ')[1])
+
+    assert next(chunks).decode() == ': ping\n\n'      # nothing changed
+    make_session(client)                              # a write
+    assert next(chunks).decode() == f'data: {version + 1}\n\n'
+    resp.close()
+
+    # Heartbeats and failed writes don't count as changes.
+    before = beerio._change['version']
+    client.post('/api/capture/heartbeat',
+                headers={'X-Capture-Token': 'testtoken'}, json={})
+    client.post('/sessions', json={})
+    assert beerio._change['version'] == before
+
+
+def test_events_needs_sign_in(client):
+    assert client.get('/events').status_code in (302, 401, 403)

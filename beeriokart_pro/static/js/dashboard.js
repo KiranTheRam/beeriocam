@@ -295,6 +295,7 @@ document.addEventListener('DOMContentLoaded', () => {
   setInterval(tick, 15000);
   poll();
   setInterval(poll, POLL_MS);
+  window.onLiveChange?.(poll);
   keepAwake();
   document.addEventListener('visibilitychange', keepAwake);
   document.addEventListener('mousemove', wakeCursor);

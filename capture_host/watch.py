@@ -96,7 +96,7 @@ except ImportError as exc:
                  "    sudo apt install libgl1 libglib2.0-0")
     raise
 
-WINDOW_NAME = "Beeriocam Capture - Phase 1"
+WINDOW_NAME = "Beeriocam"
 SCREENSHOT_DIR = Path(__file__).resolve().parent / "screenshots"
 
 DEFAULT_NAME = "ShadowCast"

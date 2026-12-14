@@ -48,9 +48,13 @@
           title="The capture watcher is connected and posting races to this session"
           {% if not watcher %}style="display:none;"{% endif %}>CAPTURE LIVE</span>
   </div>
+  <span class="session-meta-actions">
+  <a class="btn btn-gray btn-nav" href="{{ url_for('session_recap', session_id=session.id) }}"
+     title="The night at a glance: podium, awards, records, a shareable image">🎬 RECAP</a>
   <button class="btn btn-yellow" id="addRaceBtn" onclick="openRaceModal()">
     🏁 ADD RACE #{{ next_race_num }}
   </button>
+  </span>
 </div>
 
 <!-- Two-column layout -->
@@ -94,6 +98,9 @@
                   <span>{% if player_colors.get(name) %}<span class="pdot" style="background:{{ player_colors[name] }}; color:{{ player_colors[name] }}"></span>{% endif %}{{ pos }}: {{ name }}</span>
                 {% endfor %}
               </div>
+              {% if race.review_note %}
+                <div class="race-warn">⚠ {{ race.review_note }}</div>
+              {% endif %}
               {% if race.missing_players %}
                 <div class="race-warn">
                   ⚠ not read: {{ race.missing_players | join(', ') }}. Check before confirming
