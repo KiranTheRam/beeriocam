@@ -69,13 +69,15 @@ class FlaskClient:
     def post_capture(self, session_id, results, total_times=None,
                      lap_times=None, track_name=None, track_slug=None,
                      frame_jpeg=None, track_hint=None, needs_review=False,
-                     capture_id=None):
+                     capture_id=None, review_note=""):
         """Post a captured race. Returns the server JSON:
         {success, race_id, status, missing_players}. `capture_id` makes
         a retry safe: the app answers a repeat with the race it has."""
         payload = {"session_id": session_id, "results": results}
         if capture_id:
             payload["capture_id"] = capture_id
+        if review_note:
+            payload["review_note"] = review_note
         if needs_review:
             # Derived results (e.g. finish order from lap timing) always
             # wait for review, even with auto-confirm on.

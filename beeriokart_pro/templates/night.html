@@ -12,6 +12,8 @@
   <span class="status-step active" id="nightRoundLabel">ROUND {{ night.round }}</span>
   <span class="chip" id="nightRaceCount"></span>
   <span style="flex:1;"></span>
+  <a class="btn btn-gray btn-nav" href="{{ url_for('night_recap', night_id=night.id) }}"
+     title="The night at a glance: podium, awards, records, a shareable image">🎬 RECAP</a>
   <button class="btn btn-gray btn-nav admin-only" onclick="openEditNightModal()"
           title="Rename the night, change races per round, Switches or ranking">
     ✏️ EDIT

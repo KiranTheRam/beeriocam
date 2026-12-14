@@ -508,6 +508,21 @@ class CaptureFlow:
             self.log("  no rows on screen matched the session's players.")
             return
 
+        # Anyone the lap reader saw racing but never saw finish gets a
+        # suggested DQ. A suggestion only: the race waits for review,
+        # with a note saying why, and the admin unticks it if wrong.
+        review_note = ""
+        if self.lap_session is not None:
+            no_finish = [self.number_map[n] for n in self.lap_session.no_finish()
+                         if n in self.number_map]
+            if no_finish:
+                results["dqs"] = no_finish
+                needs_review = True
+                who = ", ".join(no_finish)
+                review_note = (f"No finish seen for {who}: suggested DQ. "
+                               "Untick it if they did finish.")
+                self.log(f"  {review_note}")
+
         # Attach the lap data gathered during the race, keyed by name.
         lap_times = {}
         if self.lap_session is not None and self.lap_session.start is not None:
@@ -531,7 +546,8 @@ class CaptureFlow:
                      "the race posts for review either way.")
 
         self._send(results, total_times, lap_times, frame,
-                   needs_review=needs_review, via=via)
+                   needs_review=needs_review, via=via,
+                   review_note=review_note)
 
     def _post_from_laps(self, frame):
         """No readable results panel appeared in time after the race
@@ -563,7 +579,7 @@ class CaptureFlow:
                    via="lap timing")
 
     def _send(self, results, total_times, lap_times, frame,
-              needs_review=False, via="colour"):
+              needs_review=False, via="colour", review_note=""):
         """Encode the frame and track crop and hand one race to the
         poster. Returns at once; _drain_posted reports how it went."""
         if (self.last_posted
@@ -611,7 +627,8 @@ class CaptureFlow:
             self.session["id"], results, total_times=total_times,
             lap_times=lap_times, frame_jpeg=frame_b64,
             track_name=track_name, track_slug=track_slug,
-            track_hint=track_hint, needs_review=needs_review)
+            track_hint=track_hint, needs_review=needs_review,
+            review_note=review_note)
 
         self._race_track_crop = None
         self._race_track_image = None

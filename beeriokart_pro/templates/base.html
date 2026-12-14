@@ -203,6 +203,7 @@
   <script>
     window.TRACKS_DATA = {{ tracks_json | safe if tracks_json is defined else '[]' }};
   </script>
+  <script src="{{ url_for('static', filename='js/live.js') }}"></script>
   <script src="{{ url_for('static', filename='js/main.js') }}"></script>
   {% block extra_js %}{% endblock %}
 </body>

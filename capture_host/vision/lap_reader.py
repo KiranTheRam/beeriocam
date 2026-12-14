@@ -392,6 +392,16 @@ class LapSession:
         return {player: round(t - start, 2)
                 for player, t in finish.items()}
 
+    def no_finish(self):
+        """Players who were timed racing (at least one lap ticked) but
+        whose finish was never seen, in a race someone else finished.
+        Empty when nobody's finish was seen: then the banner reads
+        failed for everyone, and that says nothing about any player."""
+        _, marks, finish = self._current()
+        if not finish:
+            return []
+        return sorted(p for p in marks if p not in finish)
+
     def clear(self):
         self.start = None
         self.marks = {}

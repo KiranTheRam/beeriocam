@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+{% block title %}🗺️ {{ track }} – Beerio Kart Pro{% endblock %}
+
+{% block nav_actions %}
+  <a href="{{ url_for('tracks_index') }}" class="btn btn-blue btn-nav" title="All tracks">
+    <span class="nav-ico">🗺️</span><span class="nav-label">← TRACKS</span>
+  </a>
+{% endblock %}
+
+{% block content %}
+
+{% if not_found %}
+<div class="empty-state">
+  <span class="insert-coin">GAME OVER</span>
+  No confirmed races on "{{ track }}" yet.
+</div>
+{% else %}
+
+<div class="page-header track-header">
+  <img class="track-hero" src="{{ track_image(slug) }}" data-slug="{{ slug or 'unknown' }}"
+       onerror="trackImgError(this)" alt="{{ track }}">
+  <div>
+    <h1>🗺️ {{ track }}</h1>
+    <div class="meta">
+      raced {{ plays }} time{{ 's' if plays != 1 else '' }}
+      {% if first %}· first {{ first }} · last {{ last }}{% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="stat-tiles">
+  <div class="stat-tile tile-yellow">
+    <div class="stat-value">{{ history[0].time if history else '-' }}</div>
+    <div class="stat-label">RECORD LAP ⚡</div>
+  </div>
+  <div class="stat-tile tile-green">
+    <div class="stat-value">{{ history[0].player if history else '-' }}</div>
+    <div class="stat-label">RECORD HOLDER</div>
+  </div>
+  <div class="stat-tile tile-blue">
+    <div class="stat-value">{{ players[0].player if players and players[0].wins else '-' }}</div>
+    <div class="stat-label">MOST WINS 🏆</div>
+  </div>
+  <div class="stat-tile">
+    <div class="stat-value">{{ plays }}</div>
+    <div class="stat-label">RACES</div>
+  </div>
+</div>
+
+<h2 class="section-title">🏁 WHO OWNS THIS TRACK</h2>
+<div class="card card-flush" style="margin-bottom:24px;">
+  <div class="table-scroll-card">
+  <table class="data-table">
+    <thead>
+      <tr><th>PLAYER</th><th class="num">RACES</th><th class="num">WINS</th>
+          <th class="num">AVG FINISH</th><th class="num">PTS / RACE</th>
+          <th class="num">BEST LAP</th></tr>
+    </thead>
+    <tbody>
+      {% for p in players %}
+      <tr class="{{ 'row-first' if loop.first and p.wins else '' }}">
+        <td class="player-name">
+          <a href="{{ url_for('player_stats', player_name=p.player) }}">{{ p.player }}</a>
+        </td>
+        <td class="num">{{ p.races }}</td>
+        <td class="num">{{ p.wins }}</td>
+        <td class="num">{{ p.avg_position if p.avg_position else '-' }}</td>
+        <td class="num points-cell">{{ p.avg_points }}</td>
+        <td class="num">{{ p.best_lap_str or '-' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+
+<div class="grid-2col">
+  {% if history %}
+  <div>
+    <h2 class="section-title">⏱ RECORD HISTORY</h2>
+    <div class="card card-flush">
+      <div class="table-scroll-card">
+      <table class="data-table">
+        <thead><tr><th class="num">LAP</th><th>HOLDER</th><th>WHEN</th></tr></thead>
+        <tbody>
+          {% for h in history %}
+          <tr class="{{ 'row-first' if loop.first else '' }}">
+            <td class="num points-cell">{{ h.time }}</td>
+            <td class="player-name">{{ h.player }}</td>
+            <td class="recap-mut">{{ h.date }} · {{ h.session }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
+  <div>
+    <h2 class="section-title">🕑 RECENT RACES</h2>
+    <div class="card">
+      {% for r in recent %}
+      <div class="recap-record">
+        <span class="recap-mut">{{ r.date }} · {{ r.session }}</span><br>
+        {% for pos, name in r.places %}{{ pos }} {{ name }}{% if not loop.last %} · {% endif %}{% endfor %}
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+
+{% endif %}
+{% endblock %}

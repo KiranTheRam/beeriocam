@@ -13,6 +13,8 @@
   <span class="status-step" data-step="final">GRAND FINAL</span>
   <span class="status-step" data-step="complete">CHAMPION</span>
   <span style="flex:1;"></span>
+  <a class="btn btn-gray btn-nav" href="{{ url_for('tournament_recap', tournament_id=tournament.id) }}"
+     title="The tournament at a glance: podium, awards, records, a shareable image">🎬 RECAP</a>
   <button class="btn btn-gray btn-nav admin-only" onclick="openEditTournamentModal()"
           title="Rename the tournament, change races per heat, or fix a player name">
     ✏️ EDIT

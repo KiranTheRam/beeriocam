@@ -195,6 +195,12 @@ signature; from then on races on that track arrive with the track
 already set. With auto-confirm on, a recognised track means the race
 needs no touch at all.
 
+If the lap reader saw a player racing but never saw them cross the
+line while someone else did, the race posts with that player ticked as
+DQ and a note on the review card saying why. It is only a suggestion:
+the race always waits for review, and the admin unticks the DQ if the
+finish was simply missed.
+
 Mario Kart World shows several similar panels after a race; only the
 single-race result is captured. The Grand Prix total-standings panel,
 the end-of-prix congratulations screen, and menus are recognised and

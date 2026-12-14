@@ -2,6 +2,9 @@
 {% block title %}📊 Stats – Beerio Kart Pro{% endblock %}
 
 {% block nav_actions %}
+  <a href="{{ url_for('tracks_index') }}" class="btn btn-blue btn-nav" title="Every track, its records and who owns it">
+    <span class="nav-ico">🗺️</span><span class="nav-label">TRACKS</span>
+  </a>
   <a href="{{ url_for('export_all_csv') }}" class="btn btn-blue btn-nav" title="Export everything as CSV">
     <span class="nav-ico">📥</span><span class="nav-label">EXPORT ALL CSV</span>
   </a>
@@ -109,6 +112,7 @@
             <a href="{{ url_for('tournament_detail', tournament_id=t.id) }}" class="btn btn-green btn-nav">
               BRACKET →
             </a>
+            <a href="{{ url_for('tournament_recap', tournament_id=t.id) }}" class="btn btn-gray btn-nav" title="Recap">🎬</a>
           </td>
         </tr>
       {% endfor %}
@@ -153,6 +157,7 @@
             <a href="{{ url_for('night_detail', night_id=n.id) }}" class="btn btn-green btn-nav">
               TABLE →
             </a>
+            <a href="{{ url_for('night_recap', night_id=n.id) }}" class="btn btn-gray btn-nav" title="Recap">🎬</a>
           </td>
         </tr>
       {% endfor %}
@@ -179,13 +184,13 @@
       {% for rec in course_records %}
         <tr class="{{ 'row-first' if loop.index == 1 else '' }}">
           <td>
-            <div class="track-cell">
+            <a class="track-cell" href="{{ url_for('track_detail', track_name=rec.track) }}">
               <img src="{{ track_image(rec.slug) }}"
                    data-slug="{{ rec.slug or 'unknown' }}"
                    onerror="trackImgError(this)"
                    alt="{{ rec.track }}">
               <span>{{ rec.track }}</span>
-            </div>
+            </a>
           </td>
           <td class="num points-cell">⚡ {{ rec.time_str }}</td>
           <td class="player-name">
@@ -220,13 +225,13 @@
             {% if loop.index == 1 %}🥇{% elif loop.index == 2 %}🥈{% elif loop.index == 3 %}🥉{% else %}{{ loop.index }}{% endif %}
           </td>
           <td>
-            <div class="track-cell">
+            <a class="track-cell" href="{{ url_for('track_detail', track_name=track_name) }}">
               <img src="{{ track_image(info.slug) }}"
                    data-slug="{{ info.slug or 'unknown' }}"
                    onerror="trackImgError(this)"
                    alt="{{ track_name }}">
               <span>{{ track_name }}</span>
-            </div>
+            </a>
           </td>
           <td class="num points-cell">{{ info.count }}x</td>
         </tr>
@@ -253,11 +258,14 @@
           {{ s.created_at | nice_date }} &nbsp;·&nbsp; {{ s.race_count }} race{{ 's' if s.race_count != 1 else '' }}
         </div>
       </div>
-      {% if can_kart %}
-        <a href="{{ url_for('session_detail', session_id=s.id) }}" class="btn btn-green btn-nav">
-          VIEW →
-        </a>
-      {% endif %}
+      <span>
+        <a href="{{ url_for('session_recap', session_id=s.id) }}" class="btn btn-gray btn-nav" title="Recap">🎬</a>
+        {% if can_kart %}
+          <a href="{{ url_for('session_detail', session_id=s.id) }}" class="btn btn-green btn-nav">
+            VIEW →
+          </a>
+        {% endif %}
+      </span>
     </div>
 
     <!-- Mini standings -->
