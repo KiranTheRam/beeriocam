@@ -17,8 +17,8 @@ from pathlib import Path
 
 import cv2
 
-from flask_client import CaptureClientError
 from mapping import map_results
+from poster import RacePoster
 from vision import VisionError
 from vision.base import prepare_jpeg
 
@@ -120,7 +120,8 @@ class CaptureFlow:
     def __init__(self, reader, client, session, detector, character_map,
                  number_map=None, save_captures=True, autodetect=True,
                  notify_sound=True, log=print, lap_reader=None,
-                 track_scanner=None, track_matcher=None, helper=None):
+                 track_scanner=None, track_matcher=None, helper=None,
+                 poster=None):
         self.reader = reader
         self.client = client
         self.session = session            # dict: id, name, players;
@@ -135,6 +136,15 @@ class CaptureFlow:
         self.log = log                    # message sink (terminal or TUI)
         self.status = "watching"          # shown on the preview overlay
         self.last_posted = None           # {"places", "race_id", "at"}
+        # Sends races off the frame loop and keeps unsent ones in an
+        # outbox. The default posts inline with no outbox file, which
+        # is what the tests and one-off tools want.
+        self.poster = poster or RacePoster(client, path=None,
+                                           background=False)
+        # The most recent race, for the dashboard and the undo key:
+        # {capture_id, race_id, places, track, via, state, detail, at}
+        self.last_race = None
+        self._cancelled = set()           # capture ids undone mid-send
         self._burst = None                # in-progress multi-frame read
         self.lap_reader = lap_reader      # optional LapReader
         self.lap_session = None
@@ -198,6 +208,7 @@ class CaptureFlow:
         or when score bars appear; tracks lap times in the background.
         `t` defaults to wall clock (injectable for replay tests)."""
         now = time.monotonic() if t is None else t
+        self._drain_posted()
         if self.lap_reader is not None:
             for kind, player, ts in self.lap_reader.update(frame, now):
                 if kind == "race_start" and self.track_scanner is not None:
@@ -421,7 +432,7 @@ class CaptureFlow:
         self.log(f"  Claude read the panel: {order}.")
         if self.save_captures:
             self._save(frame)
-        self._post(read, frame, needs_review=True)
+        self._post(read, frame, needs_review=True, via="Claude")
 
     def _guess_track(self, crop, image):
         """Future for Claude's reading of a tooltip the template
@@ -484,7 +495,7 @@ class CaptureFlow:
         self._post(read, frame)
 
     # ── shared posting ────────────────────────────────────────
-    def _post(self, read, frame, needs_review=False):
+    def _post(self, read, frame, needs_review=False, via="colour"):
         if not read.players:
             self.status = "nothing read"
             self.log("  results screen, but no players were read.")
@@ -520,7 +531,7 @@ class CaptureFlow:
                      "the race posts for review either way.")
 
         self._send(results, total_times, lap_times, frame,
-                   needs_review=needs_review)
+                   needs_review=needs_review, via=via)
 
     def _post_from_laps(self, frame):
         """No readable results panel appeared in time after the race
@@ -548,11 +559,13 @@ class CaptureFlow:
                 lap_times[person] = laps
         self.log("no readable results panel after the race - posting "
                  "the finish order from lap timing (for review).")
-        self._send(results, totals, lap_times, frame, needs_review=True)
+        self._send(results, totals, lap_times, frame, needs_review=True,
+                   via="lap timing")
 
     def _send(self, results, total_times, lap_times, frame,
-              needs_review=False):
-        """Encode the frame and track crop and post one race."""
+              needs_review=False, via="colour"):
+        """Encode the frame and track crop and hand one race to the
+        poster. Returns at once; _drain_posted reports how it went."""
         if (self.last_posted
                 and results["places"] == self.last_posted["places"]
                 and (time.monotonic() - self.last_posted["at"]
@@ -594,21 +607,12 @@ class CaptureFlow:
                          "review and it will be recognised from "
                          "then on.")
 
-        try:
-            resp = self.client.post_capture(
-                self.session["id"], results, total_times=total_times,
-                lap_times=lap_times, frame_jpeg=frame_b64,
-                track_name=track_name, track_slug=track_slug,
-                track_hint=track_hint, needs_review=needs_review)
-        except CaptureClientError as exc:
-            self.status = "post failed"
-            self.log(f"  could not post the race: {exc}")
-            # Re-arm right away: if the panel is still up, the next
-            # settle retries the post instead of losing the race.
-            self.detector.rearm()
-            return
+        capture_id = self.poster.submit(
+            self.session["id"], results, total_times=total_times,
+            lap_times=lap_times, frame_jpeg=frame_b64,
+            track_name=track_name, track_slug=track_slug,
+            track_hint=track_hint, needs_review=needs_review)
 
-        race_id = resp.get("race_id")
         self._race_track_crop = None
         self._race_track_image = None
         self._track_guess = None
@@ -619,20 +623,92 @@ class CaptureFlow:
         self._panel_clear_streak = 0
         if self.lap_session is not None and needs_review:
             self.lap_session.clear()
-        self.last_posted = {"places": results["places"], "race_id": race_id,
+        self.last_posted = {"places": results["places"], "race_id": None,
                             "at": time.monotonic()}
+        self.last_race = {"capture_id": capture_id, "race_id": None,
+                          "places": results["places"],
+                          "track": track_name, "via": via,
+                          "session": self.session["name"],
+                          "state": "sending", "detail": "",
+                          "at": datetime.now().strftime("%H:%M")}
         if self.notify_sound:
             _beep()
-        if resp.get("status") == "confirmed":
-            self.status = f"auto-confirmed race {race_id}"
-            self.log(f"  auto-confirmed -> race id {race_id} "
-                     f"({len(results['places'])} player(s)) is in the "
-                     "standings.")
-        else:
-            self.status = f"posted race {race_id}"
-            self.log(f"  posted -> proposed race id {race_id} "
-                     f"({len(results['places'])} player(s)). "
-                     "Review it in the app.")
+        self.status = "sending race..."
+        self._drain_posted()
+
+    # ── what the poster reports back ──────────────────────────
+    def _drain_posted(self):
+        for kind, capture_id, detail in self.poster.drain():
+            last = self.last_race
+            mine = last is not None and last["capture_id"] == capture_id
+            if kind == "posted" and capture_id in self._cancelled:
+                # Undone while it was on its way: it landed anyway, so
+                # take it straight back.
+                self._cancelled.discard(capture_id)
+                self.poster.undo(capture_id, detail.get("race_id"))
+                continue
+            if kind == "posted":
+                race_id = detail.get("race_id")
+                confirmed = detail.get("status") == "confirmed"
+                if mine:
+                    last["race_id"] = race_id
+                    last["state"] = "confirmed" if confirmed else "proposed"
+                    if self.last_posted is not None:
+                        self.last_posted["race_id"] = race_id
+                    self.status = (f"auto-confirmed race {race_id}"
+                                   if confirmed else f"posted race {race_id}")
+                if confirmed:
+                    self.log(f"  auto-confirmed -> race id {race_id} "
+                             "is in the standings.")
+                else:
+                    self.log(f"  posted -> proposed race id {race_id}. "
+                             "Review it in the app.")
+            elif kind == "retrying":
+                if mine:
+                    last["state"] = "queued"
+                    last["detail"] = detail
+                    self.status = "app unreachable - race queued"
+                self.log(f"  could not post yet: {detail}")
+            elif kind == "rejected":
+                if mine:
+                    last["state"] = "rejected"
+                    last["detail"] = detail
+                    self.status = "post rejected"
+                self.log(f"  the app refused the race: {detail}")
+            elif kind == "undone":
+                if mine:
+                    last["state"] = "undone"
+                    self.status = f"race {detail} taken back"
+                self.log(f"  race {detail} taken back.")
+            elif kind == "undo_failed":
+                if mine:
+                    last["state"] = last.get("was", last["state"])
+                    last["detail"] = detail
+                self.log(f"  could not take the race back: {detail}")
+
+    def undo_last(self):
+        """Take back the race just posted (the dashboard's u key)."""
+        last = self.last_race
+        if last is None or last["state"] in ("undone", "undoing",
+                                             "rejected"):
+            self.log("nothing to undo.")
+            return
+        # Free the same order to post again, e.g. after a re-capture.
+        self.last_posted = None
+        if self.poster.cancel(last["capture_id"]):
+            self._cancelled.add(last["capture_id"])
+            last["state"] = "undone"
+            self.status = "race cancelled before it was sent"
+            self.log("race cancelled before it reached the app.")
+            return
+        if last["race_id"] is None:
+            self.log("the race is still being sent - try again in a "
+                     "moment.")
+            return
+        last["was"], last["state"] = last["state"], "undoing"
+        self.log(f"taking back race {last['race_id']}...")
+        self.poster.undo(last["capture_id"], last["race_id"])
+        self._drain_posted()
 
     def _save(self, frame):
         SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)

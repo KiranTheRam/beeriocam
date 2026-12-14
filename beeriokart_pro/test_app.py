@@ -373,6 +373,51 @@ def test_capture_race_and_heartbeat(client):
         [body['race_id']]
 
 
+def test_capture_retry_with_same_id_does_not_duplicate(client):
+    login(client)
+    sid = make_session(client)
+    hdrs = {'X-Capture-Token': 'testtoken'}
+    post = {'session_id': sid, 'capture_id': 'abc123',
+            'results': {'places': {'1st': 'P One', '2nd': 'P Two'}}}
+    first = client.post('/api/capture/race', headers=hdrs, json=post)
+    again = client.post('/api/capture/race', headers=hdrs, json=post)
+    assert first.get_json()['race_id'] == again.get_json()['race_id']
+    assert again.get_json()['duplicate'] is True
+    assert client.get(f'/sessions/{sid}/state').get_json()['pending'] == \
+        [first.get_json()['race_id']]
+
+
+def test_capture_undo(client, monkeypatch):
+    login(client)
+    sid = make_session(client)
+    hdrs = {'X-Capture-Token': 'testtoken'}
+    rid = client.post('/api/capture/race', headers=hdrs, json={
+        'session_id': sid,
+        'results': {'places': {'1st': 'P One', '2nd': 'P Two'}},
+    }).get_json()['race_id']
+
+    assert client.post(f'/api/capture/race/{rid}/undo',
+                       headers={'X-Capture-Token': 'nope'}).status_code == 403
+    assert client.post('/api/capture/race/9999/undo',
+                       headers=hdrs).status_code == 404
+    r = client.post(f'/api/capture/race/{rid}/undo', headers=hdrs)
+    assert r.status_code == 200
+    assert client.get(f'/sessions/{sid}/state').get_json()['pending'] == []
+
+    # Past the window: the watcher can no longer take it back.
+    rid = client.post('/api/capture/race', headers=hdrs, json={
+        'session_id': sid,
+        'results': {'places': {'1st': 'P One', '2nd': 'P Two'}},
+    }).get_json()['race_id']
+    conn = beerio.get_db()
+    conn.execute("UPDATE races SET captured_at = '2020-01-01 00:00:00' "
+                 "WHERE id = ?", (rid,))
+    conn.commit()
+    conn.close()
+    assert client.post(f'/api/capture/race/{rid}/undo',
+                       headers=hdrs).status_code == 409
+
+
 # ── Tournament creation ───────────────────────────────────────
 def test_tournament_validation(client):
     login(client)

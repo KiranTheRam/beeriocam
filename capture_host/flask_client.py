@@ -7,7 +7,12 @@ import requests
 
 
 class CaptureClientError(Exception):
-    """A capture API request failed."""
+    """A capture API request failed. `status` is the HTTP status when
+    the app answered, None when it could not be reached."""
+
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
 
 
 class FlaskClient:
@@ -63,10 +68,14 @@ class FlaskClient:
 
     def post_capture(self, session_id, results, total_times=None,
                      lap_times=None, track_name=None, track_slug=None,
-                     frame_jpeg=None, track_hint=None, needs_review=False):
+                     frame_jpeg=None, track_hint=None, needs_review=False,
+                     capture_id=None):
         """Post a captured race. Returns the server JSON:
-        {success, race_id, status, missing_players}."""
+        {success, race_id, status, missing_players}. `capture_id` makes
+        a retry safe: the app answers a repeat with the race it has."""
         payload = {"session_id": session_id, "results": results}
+        if capture_id:
+            payload["capture_id"] = capture_id
         if needs_review:
             # Derived results (e.g. finish order from lap timing) always
             # wait for review, even with auto-confirm on.
@@ -93,6 +102,22 @@ class FlaskClient:
             ) from exc
         self._check(resp)
         return resp.json()
+
+    def undo_race(self, race_id):
+        """Take back a race this watcher posted a few minutes ago."""
+        try:
+            resp = requests.post(
+                f"{self.base_url}/api/capture/race/{race_id}/undo",
+                headers=self._headers(), timeout=self.timeout)
+        except requests.RequestException as exc:
+            raise CaptureClientError(
+                f"Could not reach the Flask app at {self.base_url}: {exc}"
+            ) from exc
+        if resp.status_code == 404 and "Race not found" not in resp.text:
+            raise CaptureClientError(
+                "the app is too old for undo - update it, or delete the "
+                "race on the session page", status=404)
+        self._check(resp)
 
     def post_heartbeat(self, session_id):
         """One presence beat. Best effort: an unreachable app or an
@@ -149,4 +174,5 @@ class FlaskClient:
                 message = resp.json().get("error", resp.text)
             except ValueError:
                 message = resp.text
-            raise CaptureClientError(f"HTTP {resp.status_code}: {message}")
+            raise CaptureClientError(f"HTTP {resp.status_code}: {message}",
+                                     status=resp.status_code)
