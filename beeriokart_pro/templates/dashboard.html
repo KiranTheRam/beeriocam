@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>📺 Dashboard – Beerio Kart Pro</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📺</text></svg>">
+</head>
+<!-- The idle-monitor view: one screen, no scrolling, no controls. Every
+     panel below is filled and refreshed by dashboard.js. -->
+<body class="dash-body" data-pinned="{{ pinned_id or '' }}">
+  <div class="dash" id="dash">
+
+    <header class="dash-top">
+      <div class="dash-title marquee"><h1 id="dashName">BEERIO KART PRO</h1></div>
+      <div class="status-strip dash-strip" id="dashStrip">
+        <span class="status-step" data-step="group">GROUP STAGE</span>
+        <span class="status-step" data-step="final">GRAND FINAL</span>
+        <span class="status-step" data-step="complete">CHAMPION</span>
+      </div>
+      <div class="dash-clock">
+        <span id="dashClock">--:--</span>
+        <span class="dash-conn" id="dashConn" title="Live">LIVE</span>
+      </div>
+    </header>
+
+    <div class="dash-headline rs-headline" id="dashHeadline">
+      <span class="rs-what">WHAT'S NEXT</span>
+      <span class="rs-line" id="dashHeadlineText">Loading…</span>
+    </div>
+
+    <main class="dash-main" id="dashMain">
+      <section class="dash-col dash-switches" id="dashSwitches"></section>
+      <section class="dash-col dash-center" id="dashCenter"></section>
+      <section class="dash-col dash-side" id="dashSide"></section>
+    </main>
+
+    <div class="dash-empty" id="dashEmpty" hidden>
+      <span class="insert-coin">INSERT COIN</span>
+      <p id="dashEmptyMsg">No tournament yet. Start one and it shows up here by itself.</p>
+    </div>
+  </div>
+
+  <script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+</body>
+</html>
