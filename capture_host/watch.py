@@ -35,7 +35,7 @@ def _bootstrap():
     before anything is installed.
     """
     import importlib.util
-    mods = ["cv2", "requests", "textual"]
+    mods = ["cv2", "requests", "textual", "anthropic"]
     if os.name == "nt":
         mods.append("pygrabber")
     elif sys.platform == "darwin":
@@ -955,6 +955,9 @@ def build_flow(config, client, session, args, log=print, follow=None):
     if templates:
         log(f"{len(templates)} track name(s) known so far.")
 
+    from vision.claude_helper import helper_from_config
+    helper = helper_from_config(config, log=log)
+
     flow = CaptureFlow(reader, client, session, detector, character_map,
                        number_map=number_map,
                        save_captures=config.get("save_captures", True),
@@ -962,7 +965,8 @@ def build_flow(config, client, session, args, log=print, follow=None):
                        notify_sound=config.get("notify_sound", True),
                        lap_reader=lap_reader,
                        track_scanner=TrackScanner(),
-                       track_matcher=TrackMatcher(templates))
+                       track_matcher=TrackMatcher(templates),
+                       helper=helper)
 
     mapped = ", ".join(f"P{n}={name}" for n, name in sorted(number_map.items()))
     if follow is not None:

@@ -11,6 +11,7 @@ import base64
 import sys
 import time
 from collections import Counter
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime
 from pathlib import Path
 
@@ -56,6 +57,15 @@ LAPS_FALLBACK_SECONDS = 12.0
 # real races are minutes apart.
 PANEL_CLEAR_CHECKS = 8
 DUPLICATE_WINDOW_SECONDS = 30.0
+
+# The Claude helper (optional) is asked to read a panel the colour
+# reader saw but could not agree on. At most once per this many
+# seconds, so look-alike scenery cannot run up a bill, and never in the
+# middle of a race. A race read this way always waits for review.
+CLAUDE_COOLDOWN_SECONDS = 20.0
+# How long posting a race may wait on Claude for the track name. The
+# question is asked at race start, so the answer is normally long in.
+TRACK_WAIT_SECONDS = 15.0
 
 
 def _ordinal(n):
@@ -110,7 +120,7 @@ class CaptureFlow:
     def __init__(self, reader, client, session, detector, character_map,
                  number_map=None, save_captures=True, autodetect=True,
                  notify_sound=True, log=print, lap_reader=None,
-                 track_scanner=None, track_matcher=None):
+                 track_scanner=None, track_matcher=None, helper=None):
         self.reader = reader
         self.client = client
         self.session = session            # dict: id, name, players;
@@ -134,6 +144,11 @@ class CaptureFlow:
         self.track_scanner = track_scanner   # optional TrackScanner
         self.track_matcher = track_matcher   # optional TrackMatcher
         self._race_track_crop = None      # tooltip frozen at race start
+        self._race_track_image = None     # the same tooltip, in colour
+        self.helper = helper              # optional ClaudeHelper
+        self._track_guess = None          # Future: Claude's track name
+        self._claude_read = None          # {"future", "frame"} pending
+        self._claude_block_until = 0.0
         self._quiet_rejects = 0           # settled screens with no panel
         self._glimpse_tick = 0
         self._glimpse_block_until = 0.0
@@ -160,7 +175,7 @@ class CaptureFlow:
         wrong heat. An idle flow has nothing to protect."""
         if self.session is None:
             return True
-        if self._burst is not None:
+        if self._burst is not None or self._claude_read is not None:
             return False
         if self.lap_reader is not None and self.lap_reader.in_race:
             return False
@@ -192,7 +207,12 @@ class CaptureFlow:
                     # keeps the pending race's crop instead of wiping it.
                     crop = self.track_scanner.best()
                     if crop is not None:
+                        image = self.track_scanner.best_image()
                         self._race_track_crop = crop
+                        self._race_track_image = image
+                        # Ask Claude now if the name is new: the answer
+                        # has the whole race to arrive.
+                        self._track_guess = self._guess_track(crop, image)
                     self.track_scanner.reset()
                 if kind == "race_end":
                     # If nothing posts this race, its lap data will.
@@ -215,6 +235,9 @@ class CaptureFlow:
             # but nothing is read and nothing posts.
             self._fallback_deadline = None
             self.status = self._idle_status()
+            return
+        if self._claude_read is not None:
+            self._poll_claude_read()
             return
         if self._burst is not None:
             self._burst_collect(frame)
@@ -335,7 +358,10 @@ class CaptureFlow:
         if votes < MIN_AGREEING_READS:
             # A hard floor: one or two matching frames in a whole burst
             # is a gameplay fluke, not a panel, a real panel's readable
-            # phase spans several consecutive frames.
+            # phase spans several consecutive frames. Unless Claude is
+            # set up, in which case it gets the last frame and decides.
+            if self._ask_claude(reads[-1][2]):
+                return
             self.status = "unstable read"
             self.log(f"  results panel read {votes}/{len(reads)} ways - "
                      "not enough agreement, still watching.")
@@ -348,6 +374,88 @@ class CaptureFlow:
         if self.save_captures:
             self._save(frame)
         self._post(read, frame)
+
+    # ── Claude second opinion ─────────────────────────────────
+    def _ask_claude(self, frame):
+        """Hand an unclear panel to Claude in the background. True if
+        asked; the answer is picked up by _poll_claude_read."""
+        helper = self.helper
+        if helper is None or not helper.read_panels:
+            return False
+        now = time.monotonic()
+        if now < self._claude_block_until:
+            return False
+        if (self.lap_reader is not None and self.lap_reader.in_race
+                and not self.lap_reader.chips_fading):
+            return False
+        self._claude_block_until = now + CLAUDE_COOLDOWN_SECONDS
+        self._claude_read = {
+            "future": helper.submit_read(frame, set(self.number_map)),
+            "frame": frame}
+        self.status = "asking Claude..."
+        self.log("  results panel unclear - asking Claude to read it...")
+        return True
+
+    def _poll_claude_read(self):
+        pending = self._claude_read
+        if not pending["future"].done():
+            return
+        self._claude_read = None
+        frame = pending["frame"]
+        try:
+            read = pending["future"].result()
+        except Exception as exc:   # VisionError, or anything unexpected
+            read = None
+            self.log(f"  Claude could not read it: {exc}")
+        if read is None or not read.is_results_screen:
+            if read is not None:
+                self.log("  Claude: not a single-race result.")
+            self.status = "watching"
+            self.detector.rearm(wait_for_motion=True)
+            self._glimpse_hold(frame)
+            return
+        order = ", ".join(
+            f"{_ordinal(p.position)} P{p.player_number}"
+            + (f" ({p.character})" if p.character else "")
+            for p in sorted(read.players, key=lambda p: p.position))
+        self.log(f"  Claude read the panel: {order}.")
+        if self.save_captures:
+            self._save(frame)
+        self._post(read, frame, needs_review=True)
+
+    def _guess_track(self, crop, image):
+        """Future for Claude's reading of a tooltip the template
+        library does not know, or None when there is nothing to ask."""
+        helper = self.helper
+        if helper is None or not helper.read_tracks or image is None:
+            return None
+        if (self.track_matcher is not None
+                and self.track_matcher.identify(crop)):
+            return None
+        return helper.submit_track(image)
+
+    def _claude_track(self, crop, image, guess):
+        """(slug, name) from Claude for an unmatched tooltip, or None."""
+        if guess is None:
+            guess = self._guess_track(crop, image)
+        if guess is None:
+            return None
+        try:
+            found = guess.result(timeout=TRACK_WAIT_SECONDS)
+        except FutureTimeout:
+            self.log("  Claude took too long on the track name.")
+            return None
+        except Exception as exc:
+            self.log(f"  Claude could not read the track name: {exc}")
+            return None
+        if not found:
+            self.log("  Claude could not make out the track name.")
+            return None
+        slug, name = found
+        if self.track_matcher is not None:
+            self.track_matcher.learn(slug, name, crop)
+        self.log(f"  track read by Claude: {name}")
+        return found
 
     # ── single-frame path (manual key, cloud backends) ───────────
     def capture(self, frame, manual=False):
@@ -376,7 +484,7 @@ class CaptureFlow:
         self._post(read, frame)
 
     # ── shared posting ────────────────────────────────────────
-    def _post(self, read, frame):
+    def _post(self, read, frame, needs_review=False):
         if not read.players:
             self.status = "nothing read"
             self.log("  results screen, but no players were read.")
@@ -411,7 +519,8 @@ class CaptureFlow:
             self.log(f"  warning: no row found for {', '.join(missing)} - "
                      "the race posts for review either way.")
 
-        self._send(results, total_times, lap_times, frame)
+        self._send(results, total_times, lap_times, frame,
+                   needs_review=needs_review)
 
     def _post_from_laps(self, frame):
         """No readable results panel appeared in time after the race
@@ -463,21 +572,27 @@ class CaptureFlow:
         track_name = track_slug = None
         track_hint = ""
         crop = self._race_track_crop
+        image, guess = self._race_track_image, self._track_guess
         if crop is None and self.track_scanner is not None:
             crop = self.track_scanner.best()
+            image, guess = self.track_scanner.best_image(), None
         if crop is not None:
             from vision.track_reader import TrackMatcher
             track_hint = base64.b64encode(
                 TrackMatcher.encode(crop)).decode("ascii")
+            identified = None
             if self.track_matcher is not None:
                 identified = self.track_matcher.identify(crop)
                 if identified:
-                    track_slug, track_name = identified
-                    self.log(f"  track identified: {track_name}")
-                else:
-                    self.log("  track name captured - set it once on "
-                             "review and it will be recognised from "
-                             "then on.")
+                    self.log(f"  track identified: {identified[1]}")
+            if not identified:
+                identified = self._claude_track(crop, image, guess)
+            if identified:
+                track_slug, track_name = identified
+            else:
+                self.log("  track name captured - set it once on "
+                         "review and it will be recognised from "
+                         "then on.")
 
         try:
             resp = self.client.post_capture(
@@ -495,6 +610,8 @@ class CaptureFlow:
 
         race_id = resp.get("race_id")
         self._race_track_crop = None
+        self._race_track_image = None
+        self._track_guess = None
         if self.track_scanner is not None:
             self.track_scanner.reset()
         self._fallback_deadline = None
