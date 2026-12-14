@@ -51,6 +51,13 @@ def find_track_tooltip(frame):
     tooltip box, on the map screen only. At most one is expected;
     multiple hits return None rather than guessing.
     """
+    found = find_track_tooltip_box(frame)
+    return found[0] if found else None
+
+
+def find_track_tooltip_box(frame):
+    """(mask, (x, y, w, h)) for the map tooltip, or None. The box is
+    the text line in frame coordinates, for cutting out a colour crop."""
     if not is_map_screen(frame):
         return None
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
@@ -84,8 +91,17 @@ def find_track_tooltip(frame):
     if len(hits) != 1:
         return None
     x, y, w, h = hits[0]
-    crop = gray[y:y + h, x:x + w] > 190
-    return _normalise(crop)
+    mask = _normalise(gray[y:y + h, x:x + w] > 190)
+    return (mask, (x, y, w, h)) if mask is not None else None
+
+
+def tooltip_image(frame, box, pad=16):
+    """The tooltip as it looks on screen, a little padded: what the
+    Claude helper is shown when the template library has no match."""
+    x, y, w, h = box
+    y0, y1 = max(0, y - pad), min(frame.shape[0], y + h + pad)
+    x0, x1 = max(0, x - pad), min(frame.shape[1], x + w + pad)
+    return frame[y0:y1, x0:x1].copy()
 
 
 def find_card_text(frame):
@@ -186,6 +202,13 @@ class TrackMatcher:
         slug = scored[0][1]
         return slug, self.templates[slug]["name"]
 
+    def learn(self, slug, name, mask):
+        """Remember a crop for the rest of this run, so a track Claude
+        named once is matched locally from then on. The app files the
+        crop for good when the admin confirms the race."""
+        entry = self.templates.setdefault(slug, {"name": name, "masks": []})
+        entry["masks"].append(mask)
+
     @staticmethod
     def decode(png_bytes):
         arr = np.frombuffer(png_bytes, dtype=np.uint8)
@@ -205,27 +228,37 @@ class TrackScanner:
     def __init__(self, every=5):
         self.every = every
         self._tick = 0
-        self.candidates = []   # [count, mask]
+        self.candidates = []   # [count, mask, colour image]
 
     def update(self, frame):
         self._tick += 1
         if self._tick % self.every:
             return
-        crop = find_track_tooltip(frame)
-        if crop is None:
+        found = find_track_tooltip_box(frame)
+        if found is None:
             return
+        crop, box = found
         for entry in self.candidates:
             if crops_match(crop, entry[1]) >= SAME_CROP:
                 entry[0] += 1
                 return
-        self.candidates.append([1, crop])
+        self.candidates.append([1, crop, tooltip_image(frame, box)])
+
+    def _best(self, min_count):
+        if not self.candidates:
+            return None
+        entry = max(self.candidates, key=lambda e: e[0])
+        return entry if entry[0] >= min_count else None
 
     def best(self, min_count=2):
         """The steadiest crop seen since the last reset, or None."""
-        if not self.candidates:
-            return None
-        count, mask = max(self.candidates, key=lambda e: e[0])
-        return mask if count >= min_count else None
+        entry = self._best(min_count)
+        return entry[1] if entry else None
+
+    def best_image(self, min_count=2):
+        """The on-screen colour crop behind best(), or None."""
+        entry = self._best(min_count)
+        return entry[2] if entry else None
 
     def reset(self):
         self.candidates = []

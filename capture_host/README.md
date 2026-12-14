@@ -46,7 +46,8 @@ controller order and the mapping takes care of itself.
 - For auto-capture: the Beerio Kart Pro app reachable on the LAN. Its
   capture token is shown behind the **📸 CAPTURE** button in the app.
   (A Groq or Gemini API key is only needed for the optional cloud fallback
-  backends.)
+  backends, and an Anthropic key only for the optional Claude second
+  opinion, see below.)
 
 ### Switch 2 output settings
 
@@ -203,6 +204,46 @@ Races with CPUs enabled: the coloured rows still identify the human
 players and their relative order, but the true positions (7th, 15th, …)
 are not read, adjust them on the confirm screen if they matter.
 
+### Claude second opinion (optional)
+
+With an Anthropic API key in `config.json`, Claude steps in at the two
+points where the local checks give up. The colour reader and the
+tooltip matcher still do all the routine work, so most nights make few
+or no calls.
+
+- **Unclear results panel.** When the frames of a capture disagree (a
+  sunset sky in a player's colour, a panel caught mid-animation), the
+  race used to be dropped. Now the last frame goes to Claude, which
+  reads the coloured rows itself. A race read this way always posts
+  for review, even with auto-confirm on. At most one call every 20
+  seconds, and never mid-race.
+- **New track names.** When the map tooltip matches no learned track,
+  Claude reads the name at race start, picking from the Mario Kart
+  World list in `beeriokart_pro/static/tracks.json`, and the race posts
+  with the track already set. The tooltip is still sent, so confirming
+  the race teaches the app as before, and the watcher remembers it for
+  the rest of the night.
+
+Calls run in the background and never pause the preview or lap timing.
+To turn it on, add your key (from console.anthropic.com):
+
+```json
+"model": {
+  "backend": "color",
+  "claude": {
+    "api_key": "sk-ant-...",
+    "model": "claude-sonnet-5-5",
+    "effort": "low",
+    "read_unclear_panels": true,
+    "read_track_names": true
+  }
+}
+```
+
+Leave the `claude` section out (or the key empty) to keep everything
+local. Each call costs under a cent on Sonnet 5.5; set `model` to
+`claude-opus-5-5` for the strongest reader, at about twice the price.
+
 ### Controls
 
 - `q` or `ESC`, quit.
@@ -271,6 +312,7 @@ Both run offline against saved frames, no Switch needed:
 python read_frame.py screenshots\some_capture.png   # what does the reader see?
 python read_frame.py screenshots                    # ...in every saved frame
 python test_color_reader.py                         # regression test over the archive
+python test_claude_helper.py                        # Claude helper, against a fake API
 ```
 
 `test_color_reader.py` treats every PNG in `screenshots/` as a fixture:

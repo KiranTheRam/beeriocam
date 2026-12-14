@@ -12,6 +12,13 @@
     "gemini": {
       "api_key": "REPLACE_WITH_YOUR_GOOGLE_AI_STUDIO_KEY",
       "model": "gemini-2.0-flash"
+    },
+    "claude": {
+      "api_key": "REPLACE_WITH_YOUR_ANTHROPIC_API_KEY",
+      "model": "claude-sonnet-5-5",
+      "effort": "low",
+      "read_unclear_panels": true,
+      "read_track_names": true
     }
   },
   "detector": {
