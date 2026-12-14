@@ -16,6 +16,15 @@ services:
       # the app generates a token on first boot and admins read it from
       # the CAPTURE button in the UI.
       - CAPTURE_TOKEN=${CAPTURE_TOKEN:-}
+      # Sign-in is Cloudflare Access (Zero Trust) SSO. The team domain and
+      # the Access application's AUD tag (Access -> Applications -> the
+      # app -> Overview) let the app verify each request's Access JWT.
+      - CF_ACCESS_TEAM_DOMAIN=${CF_ACCESS_TEAM_DOMAIN:-}
+      - CF_ACCESS_AUD=${CF_ACCESS_AUD:-}
+      # Comma-separated emails that are always admins (the first admin).
+      - ADMIN_EMAILS=${ADMIN_EMAILS:-}
+      # What a first-time sign-in gets: none (wait for an admin), stats, kart.
+      - NEW_USER_ACCESS=${NEW_USER_ACCESS:-none}
 
 volumes:
   beeriokart_data:

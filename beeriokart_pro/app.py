@@ -9,7 +9,9 @@ import sqlite3
 import time
 from datetime import datetime
 from functools import wraps
-from flask import (Flask, render_template, request, jsonify,
+import jwt
+import requests
+from flask import (Flask, g, render_template, request, jsonify,
                    redirect, url_for, Response, send_from_directory,
                    session as flask_session)
 
@@ -18,9 +20,40 @@ import planner
 app = Flask(__name__)
 app.secret_key = os.environ.get('SECRET_KEY', 'beerio-kart-secret-key-2024')
 
-# Two passwords: admin → full access, viewer → stats only
-ADMIN_PASSWORD  = os.environ.get('ADMIN_PASSWORD',  'kart')
-VIEWER_PASSWORD = os.environ.get('VIEWER_PASSWORD', 'stats')
+# ── Sign-in: Cloudflare Access (Zero Trust) SSO ───────────────
+# Cloudflare Access sits in front of the app and handles the Google
+# sign-in. Every request it lets through carries a signed JWT in the
+# Cf-Access-Jwt-Assertion header (and the CF_Authorization cookie);
+# the app verifies that JWT against the team's public keys and takes the
+# user's email from it. The signature check matters: anything reaching
+# the app without going through Access (the LAN port, say) cannot just
+# claim an email.
+#
+#   CF_ACCESS_TEAM_DOMAIN  e.g. yourteam.cloudflareaccess.com
+#   CF_ACCESS_AUD          the Access application's AUD tag (comma-separate
+#                          several if more than one application fronts it)
+#   ADMIN_EMAILS           comma-separated emails that are always admins;
+#                          bootstraps the first admin
+#   NEW_USER_ACCESS        what a first-time user gets: none (default,
+#                          waits for an admin), stats, or kart
+#   AUTH_DEV_EMAIL         local development only: with no Access config,
+#                          treat every request as this user. Never set it
+#                          on a deployed instance.
+CF_ACCESS_TEAM_DOMAIN = (os.environ.get('CF_ACCESS_TEAM_DOMAIN', '')
+                         .strip().removeprefix('https://')
+                         .removeprefix('http://').rstrip('/'))
+CF_ACCESS_AUD = [a.strip() for a in os.environ.get('CF_ACCESS_AUD', '')
+                 .split(',') if a.strip()]
+ADMIN_EMAILS = {e.strip().lower() for e in os.environ.get('ADMIN_EMAILS', '')
+                .split(',') if e.strip()}
+NEW_USER_ACCESS = os.environ.get('NEW_USER_ACCESS', 'none').strip().lower()
+AUTH_DEV_EMAIL = os.environ.get('AUTH_DEV_EMAIL', '').strip().lower()
+
+# Access levels an admin can give a user. Admins (a separate flag)
+# always have everything, plus user management and app settings.
+ACCESS_LEVELS = ('none', 'stats', 'kart')
+if NEW_USER_ACCESS not in ACCESS_LEVELS:
+    NEW_USER_ACCESS = 'none'
 
 DB_PATH = os.environ.get('DB_PATH', os.path.join(os.path.dirname(__file__), 'data', 'beerio.db'))
 
@@ -249,6 +282,22 @@ def init_db():
             value TEXT NOT NULL
         )
     """)
+    # Accounts: one row per person who has signed in through Cloudflare
+    # Access. access is none / stats / kart; is_admin is separate and
+    # implies everything (ADMIN_EMAILS are admins regardless of it).
+    # player_name links the account to the racer it belongs to.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            email       TEXT    NOT NULL UNIQUE,
+            name        TEXT    NOT NULL DEFAULT '',
+            access      TEXT    NOT NULL DEFAULT 'none',
+            is_admin    INTEGER NOT NULL DEFAULT 0,
+            player_name TEXT    NOT NULL DEFAULT '',
+            created_at  TEXT    NOT NULL DEFAULT '',
+            last_seen   TEXT    NOT NULL DEFAULT ''
+        )
+    """)
     conn.execute(
         "INSERT OR IGNORE INTO settings (key, value) VALUES ('capture_token', ?)",
         (CAPTURE_TOKEN_ENV or secrets.token_hex(16),))
@@ -332,37 +381,184 @@ def init_db():
 
 
 # ── Auth ──────────────────────────────────────────────────────
+# Public keys Cloudflare signs Access JWTs with, keyed by kid. Refetched
+# hourly, or early when a token names a key we have not seen (Cloudflare
+# rotates them), but at most once a minute so junk tokens cannot make
+# the app hammer the certs endpoint. 'tried' is the last attempt, whether
+# or not it worked: when Cloudflare cannot be reached the keys already
+# held keep working, and the app waits a minute before asking again
+# instead of stalling every request on a fetch that will time out.
+_access_keys = {'keys': {}, 'fetched': 0.0, 'tried': 0.0}
+ACCESS_KEYS_TTL = 3600
+ACCESS_KEYS_MIN_REFETCH = 60
+
+
+def access_configured():
+    return bool(CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD)
+
+
+def _fetch_access_certs():
+    """The team's JWKS document: {'keys': [jwk, ...]}."""
+    resp = requests.get(
+        f'https://{CF_ACCESS_TEAM_DOMAIN}/cdn-cgi/access/certs', timeout=5)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _access_key(kid):
+    now = time.time()
+    stale = now - _access_keys['fetched'] > ACCESS_KEYS_TTL
+    unknown = kid not in _access_keys['keys']
+    if ((stale or unknown) and
+            now - _access_keys.get('tried', 0.0) > ACCESS_KEYS_MIN_REFETCH):
+        _access_keys['tried'] = now      # a failed attempt counts too
+        try:
+            certs = _fetch_access_certs()
+            _access_keys['keys'] = {
+                k['kid']: jwt.algorithms.RSAAlgorithm.from_jwk(json.dumps(k))
+                for k in certs.get('keys', []) if k.get('kid')}
+            _access_keys['fetched'] = now
+        except (requests.RequestException, ValueError, KeyError) as e:
+            app.logger.warning('Could not fetch Cloudflare Access certs: %s', e)
+    return _access_keys['keys'].get(kid)
+
+
+def verify_access_jwt(token):
+    """Verify a Cloudflare Access JWT; return its claims, or None if it
+    is missing, forged, expired or for another application."""
+    if not token or not access_configured():
+        return None
+    try:
+        kid = jwt.get_unverified_header(token).get('kid')
+        key = _access_key(kid)
+        if key is None:
+            return None
+        return jwt.decode(token, key, algorithms=['RS256'],
+                          audience=CF_ACCESS_AUD,
+                          issuer=f'https://{CF_ACCESS_TEAM_DOMAIN}',
+                          # A token with no expiry would never lapse.
+                          options={'require': ['exp', 'iat']},
+                          leeway=30)
+    except jwt.PyJWTError:
+        return None
+
+
+def _request_email():
+    """The signed-in user's email for this request, or ''."""
+    if not access_configured():
+        return AUTH_DEV_EMAIL
+    token = (request.headers.get('Cf-Access-Jwt-Assertion') or
+             request.cookies.get('CF_Authorization', ''))
+    claims = verify_access_jwt(token) or {}
+    # Service tokens carry no email; they are not people.
+    return str(claims.get('email') or '').strip().lower()
+
+
+def _user_dict(row):
+    u = dict(row)
+    u['is_admin'] = bool(u['is_admin']) or u['email'] in ADMIN_EMAILS
+    u['admin_locked'] = u['email'] in ADMIN_EMAILS
+    u['can_kart'] = u['is_admin'] or u['access'] == 'kart'
+    u['can_stats'] = u['can_kart'] or u['access'] == 'stats'
+    return u
+
+
+def load_user(email):
+    """The users row for email, created on first sign-in."""
+    if not email:
+        return None
+    conn = get_db()
+    row = conn.execute('SELECT * FROM users WHERE email = ?',
+                       (email,)).fetchone()
+    now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    if row is None:
+        conn.execute(
+            'INSERT OR IGNORE INTO users (email, name, access, is_admin, '
+            'created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)',
+            (email, email.split('@')[0], NEW_USER_ACCESS,
+             1 if email in ADMIN_EMAILS else 0, now, now))
+        conn.commit()
+        row = conn.execute('SELECT * FROM users WHERE email = ?',
+                           (email,)).fetchone()
+    elif row['last_seen'][:16] != now[:16]:
+        # Once a minute is plenty for "last seen".
+        conn.execute('UPDATE users SET last_seen = ? WHERE id = ?',
+                     (now, row['id']))
+        conn.commit()
+    conn.close()
+    return _user_dict(row)
+
+
+def current_user():
+    """The signed-in user (dict) for this request, or None. Cached on g."""
+    if '_user' not in g:
+        g._user = load_user(_request_email())
+    return g._user
+
+
+def landing_url(user):
+    """Where a user goes after signing in: kart users to the session
+    list, stats users to their own player page (or the stats page if
+    they are not linked to a racer yet), everyone else to their account
+    page to wait for access."""
+    if user is None:
+        return url_for('login')
+    if user['can_kart']:
+        return url_for('index')
+    if user['can_stats']:
+        if user.get('player_name'):
+            return url_for('player_stats', player_name=user['player_name'])
+        return url_for('stats')
+    return url_for('account')
+
+
+def _wants_json():
+    # Page navigations are plain GETs; everything else the app sends
+    # (fetch calls with JSON, PATCH/DELETE) wants a JSON error back.
+    return (request.is_json or request.method != 'GET' or
+            request.path.startswith('/api/') or
+            request.path.endswith(('/data', '/state')))
+
+
+def _deny(user, message):
+    if _wants_json():
+        return jsonify({'error': message}), (401 if user is None else 403)
+    return redirect(landing_url(user))
+
+
 def require_auth(f):
+    """Stats access: any user an admin has let in."""
     @wraps(f)
     def decorated(*args, **kwargs):
-        if not flask_session.get('user_role'):
-            return redirect(url_for('login'))
+        user = current_user()
+        if not (user and user['can_stats']):
+            return _deny(user, 'Sign in required' if user is None
+                         else 'Stats access required')
+        return f(*args, **kwargs)
+    return decorated
+
+
+def require_kart(f):
+    """Kart access: running sessions, tournaments and nights."""
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        user = current_user()
+        if not (user and user['can_kart']):
+            return _deny(user, 'Sign in required' if user is None
+                         else 'Kart access required')
         return f(*args, **kwargs)
     return decorated
 
 
 def require_admin(f):
-    """For page routes: redirect viewers to stats, unauthenticated to login.
-       For API routes (JSON/DELETE/PATCH): return 403 JSON."""
+    """Admins only: user management and app settings."""
     @wraps(f)
     def decorated(*args, **kwargs):
-        role = flask_session.get('user_role')
-        if role == 'admin':
-            return f(*args, **kwargs)
-        # API / AJAX request → return JSON error.
-        # TODO: the last clause is convoluted, `not X is False` is just `X`.
-        # Left as-is to avoid changing behaviour; the capture API uses
-        # require_capture_token and does not depend on this detection.
-        is_api = (request.is_json or
-                  request.method in ('DELETE', 'PATCH') or
-                  (request.method == 'POST' and
-                   request.content_type and 'json' in request.content_type and
-                   not request.path.startswith('/sessions') is False))
-        if is_api:
-            return jsonify({'error': 'Admin access required'}), 403
-        if role == 'viewer':
-            return redirect(url_for('stats'))
-        return redirect(url_for('login'))
+        user = current_user()
+        if not (user and user['is_admin']):
+            return _deny(user, 'Sign in required' if user is None
+                         else 'Admin access required')
+        return f(*args, **kwargs)
     return decorated
 
 
@@ -383,39 +579,154 @@ def require_capture_token(f):
 
 @app.context_processor
 def inject_user():
-    return {'user_role': flask_session.get('user_role'),
+    user = current_user()
+    can_kart = bool(user and user['can_kart'])
+    return {'current_user': user,
+            'can_kart': can_kart,
+            'is_admin': bool(user and user['is_admin']),
+            # Drives the body.role-* class: 'viewer' hides the kart
+            # controls on pages stats users can see.
+            'user_role': ('kart' if can_kart else
+                          'viewer' if user and user['can_stats'] else None),
             # Track pictures for every template: the local route that
             # falls back to a placeholder, so a thumbnail never breaks.
             'track_image': track_image_path}
 
 
-@app.route('/login', methods=['GET', 'POST'])
+@app.route('/login')
 def login():
-    role = flask_session.get('user_role')
-    if role == 'admin':
-        return redirect(url_for('index'))
-    if role == 'viewer':
-        return redirect(url_for('stats'))
-
-    error = None
-    if request.method == 'POST':
-        password = request.form.get('password', '').strip()
-        if password == ADMIN_PASSWORD:
-            flask_session['user_role'] = 'admin'
-            return redirect(url_for('index'))
-        elif password == VIEWER_PASSWORD:
-            flask_session['user_role'] = 'viewer'
-            return redirect(url_for('stats'))
-        else:
-            error = 'Wrong password, no karts for you! 🚫'
-
-    return render_template('login.html', error=error)
+    """Cloudflare Access does the actual sign-in before a request ever
+    gets here. This only sends a signed-in user on to their landing
+    page, or explains why there is no signed-in user."""
+    user = current_user()
+    if user is not None:
+        return redirect(landing_url(user))
+    return render_template('login.html',
+                           configured=access_configured() or
+                           bool(AUTH_DEV_EMAIL)), 401
 
 
 @app.route('/logout')
 def logout():
     flask_session.clear()
+    if access_configured():
+        # Ends the Access session; the next visit goes back through
+        # Google sign-in.
+        return redirect('/cdn-cgi/access/logout')
     return redirect(url_for('login'))
+
+
+# ── Accounts ──────────────────────────────────────────────────
+def _known_players(conn):
+    """Every racer name that appears in any session, for linking a user
+    account to the racer they are."""
+    names = {}
+    for row in conn.execute('SELECT players FROM sessions').fetchall():
+        for p in json.loads(row['players'] or '[]'):
+            name = p.get('name') if isinstance(p, dict) else p
+            if name:
+                names.setdefault(str(name).lower(), str(name))
+    return sorted(names.values(), key=str.lower)
+
+
+def _clean_player_name(value):
+    return str(value or '').strip()[:60]
+
+
+@app.route('/account', methods=['GET'])
+def account():
+    user = current_user()
+    if user is None:
+        return redirect(url_for('login'))
+    conn = get_db()
+    players = _known_players(conn)
+    conn.close()
+    return render_template('account.html', user=user, players=players)
+
+
+@app.route('/account', methods=['PATCH'])
+def account_update():
+    """A user may set their own display name and which racer they are.
+    Access is only ever changed by an admin."""
+    user = current_user()
+    if user is None:
+        return jsonify({'error': 'Sign in required'}), 401
+    data = request.get_json(silent=True) or {}
+    name = str(data.get('name', user['name'])).strip()[:60] or user['name']
+    player = _clean_player_name(data.get('player_name', user['player_name']))
+    conn = get_db()
+    conn.execute('UPDATE users SET name = ?, player_name = ? WHERE id = ?',
+                 (name, player, user['id']))
+    conn.commit()
+    conn.close()
+    return jsonify({'success': True, 'name': name, 'player_name': player})
+
+
+@app.route('/admin/users')
+@require_admin
+def admin_users():
+    conn = get_db()
+    users = [_user_dict(r) for r in conn.execute(
+        'SELECT * FROM users ORDER BY is_admin DESC, '
+        "CASE access WHEN 'none' THEN 0 ELSE 1 END, lower(name)").fetchall()]
+    players = _known_players(conn)
+    conn.close()
+    return render_template('users.html', users=users, players=players,
+                           access_levels=ACCESS_LEVELS,
+                           new_user_access=NEW_USER_ACCESS)
+
+
+@app.route('/admin/users/<int:user_id>', methods=['PATCH'])
+@require_admin
+def admin_user_update(user_id):
+    me = current_user()
+    data = request.get_json(silent=True) or {}
+    conn = get_db()
+    row = conn.execute('SELECT * FROM users WHERE id = ?',
+                       (user_id,)).fetchone()
+    if row is None:
+        conn.close()
+        return jsonify({'error': 'No such user'}), 404
+    target = _user_dict(row)
+    access = data.get('access', target['access'])
+    if access not in ACCESS_LEVELS:
+        conn.close()
+        return jsonify({'error': 'Unknown access level'}), 400
+    is_admin = bool(data.get('is_admin', bool(row['is_admin'])))
+    if target['id'] == me['id'] and not is_admin and not target['admin_locked']:
+        # Stops the last admin locking everyone out by accident.
+        conn.close()
+        return jsonify({'error': "You can't remove your own admin "
+                                 'access'}), 400
+    player = _clean_player_name(data.get('player_name',
+                                         target['player_name']))
+    conn.execute('UPDATE users SET access = ?, is_admin = ?, player_name = ? '
+                 'WHERE id = ?', (access, 1 if is_admin else 0, player,
+                                  user_id))
+    conn.commit()
+    row = conn.execute('SELECT * FROM users WHERE id = ?',
+                       (user_id,)).fetchone()
+    conn.close()
+    u = _user_dict(row)
+    return jsonify({'success': True, 'user': {
+        k: u[k] for k in ('id', 'email', 'name', 'access', 'is_admin',
+                          'player_name', 'admin_locked')}})
+
+
+@app.route('/admin/users/<int:user_id>', methods=['DELETE'])
+@require_admin
+def admin_user_delete(user_id):
+    """Forget a user. If Cloudflare still lets them in they come back as
+    a brand-new user with the default access, so revoke them in the
+    Access policy too if the point is to keep them out."""
+    me = current_user()
+    if user_id == me['id']:
+        return jsonify({'error': "You can't delete yourself"}), 400
+    conn = get_db()
+    conn.execute('DELETE FROM users WHERE id = ?', (user_id,))
+    conn.commit()
+    conn.close()
+    return jsonify({'success': True})
 
 
 # ── Standings / Stats logic ───────────────────────────────────
@@ -808,7 +1119,7 @@ def track_placeholder(slug):
 
 
 @app.route('/')
-@require_admin
+@require_kart
 def index():
     conn = get_db()
     # Tournament group/final sessions live on their tournament's page,
@@ -849,7 +1160,7 @@ def index():
 
 
 @app.route('/sessions', methods=['POST'])
-@require_admin
+@require_kart
 def create_session():
     data    = request.get_json(silent=True) or {}
     name    = data.get('name', '').strip()
@@ -891,7 +1202,7 @@ def create_session():
 
 
 @app.route('/sessions/<int:session_id>', methods=['PATCH'])
-@require_admin
+@require_kart
 def update_session(session_id):
     data = request.get_json(silent=True) or {}
     conn = get_db()
@@ -933,7 +1244,7 @@ def update_session(session_id):
 
 
 @app.route('/sessions/<int:session_id>', methods=['DELETE'])
-@require_admin
+@require_kart
 def delete_session(session_id):
     conn = get_db()
     _delete_session_captures(conn, session_id)
@@ -944,7 +1255,7 @@ def delete_session(session_id):
 
 
 @app.route('/sessions/<int:session_id>')
-@require_admin
+@require_kart
 def session_detail(session_id):
     conn = get_db()
     sess = conn.execute('SELECT * FROM sessions WHERE id = ?', (session_id,)).fetchone()
@@ -1058,7 +1369,7 @@ def _fastest_lap(races_display):
 
 
 @app.route('/sessions/<int:session_id>/state')
-@require_admin
+@require_kart
 def session_state(session_id):
     """Cheap poll target for the live session page: which races exist
     and in which status. The page refetches the full data when this
@@ -1077,7 +1388,7 @@ def session_state(session_id):
 
 
 @app.route('/sessions/<int:session_id>/data')
-@require_admin
+@require_kart
 def session_data(session_id):
     """Everything the session page needs to redraw its lists without a
     reload: display-ready races and pending races, standings, and the
@@ -1124,7 +1435,7 @@ def session_data(session_id):
 
 
 @app.route('/sessions/<int:session_id>/races', methods=['POST'])
-@require_admin
+@require_kart
 def add_race(session_id):
     data       = request.get_json(silent=True) or {}
     track_name = data.get('track_name', '').strip()
@@ -1182,7 +1493,7 @@ def add_race(session_id):
 
 
 @app.route('/sessions/<int:session_id>/races/<int:race_id>', methods=['PATCH'])
-@require_admin
+@require_kart
 def update_race(session_id, race_id):
     """Fix a confirmed race in place: the track, the finishing order,
     DQs and penalties. The race keeps its number, and any lap times
@@ -1249,7 +1560,7 @@ def update_race(session_id, race_id):
 
 
 @app.route('/sessions/<int:session_id>/races/<int:race_id>', methods=['DELETE'])
-@require_admin
+@require_kart
 def delete_race(session_id, race_id):
     for path in (capture_image_path(race_id), track_hint_path(race_id)):
         try:
@@ -1307,7 +1618,7 @@ def _switch_counts(data, switches, capture):
 
 
 @app.route('/api/plan')
-@require_admin
+@require_kart
 def plan_preview():
     """The planner's answer for a head count and a Switch count, for
     the new-night modal: ?players=13&switches=2&capture=1&races=3, plus
@@ -1333,7 +1644,7 @@ def plan_preview():
 
 
 @app.route('/tournaments', methods=['POST'])
-@require_admin
+@require_kart
 def create_tournament():
     """Create a tournament and one session per group. Body:
     {name, races_per_heat, switches, capture_switches,
@@ -1431,7 +1742,7 @@ def create_tournament():
 
 
 @app.route('/tournaments/<int:tournament_id>', methods=['PATCH'])
-@require_admin
+@require_kart
 def update_tournament(tournament_id):
     """Edit a tournament after creation: rename it (child session names
     follow), change races_per_heat, change how many Switches (and
@@ -1585,7 +1896,7 @@ def _quietest_switch(conn, tournament_id, switches):
 
 @app.route('/tournaments/<int:tournament_id>/heats/<int:session_id>/switch',
            methods=['POST'])
-@require_admin
+@require_kart
 def tournament_move_heat(tournament_id, session_id):
     """Move a heat (a group or the final) to another Switch: body
     {switch}. It joins the back of that Switch's queue, so moving a
@@ -1686,7 +1997,7 @@ def tournament_data(tournament_id):
 
 
 @app.route('/tournaments/<int:tournament_id>/advance', methods=['POST'])
-@require_admin
+@require_kart
 def tournament_advance(tournament_id):
     """Create the Grand Final session. Body {players: [names]} in P1-P4
     controller order; the client pre-fills the computed qualifiers and
@@ -1744,7 +2055,7 @@ def tournament_advance(tournament_id):
 
 
 @app.route('/tournaments/<int:tournament_id>/complete', methods=['POST'])
-@require_admin
+@require_kart
 def tournament_complete(tournament_id):
     """Crown the champion: the final's standings leader, or an explicit
     {champion} override naming one of the finalists."""
@@ -1796,7 +2107,7 @@ def tournament_complete(tournament_id):
 
 
 @app.route('/tournaments/<int:tournament_id>/uncrown', methods=['POST'])
-@require_admin
+@require_kart
 def tournament_uncrown(tournament_id):
     """Undo a mistaken crowning: back to the final stage with the
     champion cleared. The final session and its races are untouched."""
@@ -1819,7 +2130,7 @@ def tournament_uncrown(tournament_id):
 
 
 @app.route('/tournaments/<int:tournament_id>/final', methods=['DELETE'])
-@require_admin
+@require_kart
 def tournament_reopen_groups(tournament_id):
     """Escape hatch for a mistaken advance (or group races changed after
     it): delete the final session and its races, back to the group
@@ -1851,7 +2162,7 @@ def tournament_reopen_groups(tournament_id):
 
 
 @app.route('/tournaments/<int:tournament_id>', methods=['DELETE'])
-@require_admin
+@require_kart
 def delete_tournament(tournament_id):
     conn = get_db()
     for child in conn.execute(
@@ -2029,7 +2340,7 @@ def _night_overview(conn, trow):
 
 
 @app.route('/nights', methods=['POST'])
-@require_admin
+@require_kart
 def create_night():
     """Start a casual night and seat its first round. Body: {name,
     players: [{name}], switches, capture_switches, races_per_round,
@@ -2142,7 +2453,7 @@ def night_state(night_id):
 
 
 @app.route('/nights/<int:night_id>', methods=['PATCH'])
-@require_admin
+@require_kart
 def update_night(night_id):
     """Edit a night: {name, races_per_round, switches, capture_switches,
     ranking}, any subset. Switch and race counts apply from the next
@@ -2199,7 +2510,7 @@ def update_night(night_id):
 
 
 @app.route('/nights/<int:night_id>/rounds', methods=['POST'])
-@require_admin
+@require_kart
 def night_next_round(night_id):
     """Seat and start the next round with whoever is active right now."""
     conn = get_db()
@@ -2223,7 +2534,7 @@ def night_next_round(night_id):
 
 
 @app.route('/nights/<int:night_id>/rounds/latest', methods=['DELETE'])
-@require_admin
+@require_kart
 def night_undo_round(night_id):
     """Take back the latest round while nobody has raced in it (a
     mis-tap, or the roster changed right after it started)."""
@@ -2253,7 +2564,7 @@ def night_undo_round(night_id):
 
 
 @app.route('/nights/<int:night_id>/roster', methods=['POST'])
-@require_admin
+@require_kart
 def night_roster(night_id):
     """Change who is in the rotation, from the next round on. Body is
     one of: {add: name}, {name, active: bool} (a break, or back from
@@ -2320,7 +2631,7 @@ def night_roster(night_id):
 
 
 @app.route('/nights/<int:night_id>/end', methods=['POST'])
-@require_admin
+@require_kart
 def night_end(night_id):
     """Call it a night: the leaderboard's leader, under the current
     ranking, is recorded as the winner. Not a tournament title."""
@@ -2343,7 +2654,7 @@ def night_end(night_id):
 
 
 @app.route('/nights/<int:night_id>/resume', methods=['POST'])
-@require_admin
+@require_kart
 def night_resume(night_id):
     """One more round after all: reopen an ended night."""
     conn = get_db()
@@ -2826,7 +3137,7 @@ def capture_race():
 
 
 @app.route('/sessions/<int:session_id>/races/<int:race_id>/reopen', methods=['POST'])
-@require_admin
+@require_kart
 def reopen_race(session_id, race_id):
     """Flip a confirmed captured race back to proposed so the review
     flow can fix it, the escape hatch for auto-confirmed races. The
@@ -2856,7 +3167,7 @@ def capture_image(race_id):
 
 
 @app.route('/sessions/<int:session_id>/races/<int:race_id>/confirm', methods=['POST'])
-@require_admin
+@require_kart
 def confirm_race(session_id, race_id):
     """Commit a proposed race: assign a race number and flip it to
     confirmed. The admin may correct the track or results first."""
