@@ -1168,11 +1168,22 @@ def build_parser():
                              "when you press r")
     parser.add_argument("--no-tui", action="store_true",
                         help="plain terminal output instead of the dashboard")
+    parser.add_argument("--claude-key", nargs="?", const="set",
+                        choices=["set", "off"], metavar="off",
+                        help="save the Anthropic API key for the optional "
+                             "Claude helper (asks for it, checks it), or "
+                             "'off' to remove it, then exit")
     return parser
 
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+
+    if args.claude_key:
+        import claude_key
+        from config import DEFAULT_CONFIG_PATH
+        return claude_key.run(Path(args.config) if args.config
+                              else DEFAULT_CONFIG_PATH, args.claude_key)
 
     try:
         devices = []

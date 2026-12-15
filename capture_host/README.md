@@ -231,7 +231,17 @@ or no calls.
   the rest of the night.
 
 Calls run in the background and never pause the preview or lap timing.
-To turn it on, add your key (from console.anthropic.com):
+To turn it on, make a key at console.anthropic.com and run:
+
+```
+python watch.py --claude-key        # asks for the key, checks it, saves it
+python watch.py --claude-key off    # removes it again
+```
+
+The key is typed hidden and checked with a free request before it is
+saved, so a mistyped key is caught right away. It goes into
+`config.json`, which the command makes readable by your user only.
+Changing the model or effort is still done in the file:
 
 ```json
 "model": {
