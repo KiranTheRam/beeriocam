@@ -887,15 +887,17 @@ def _annotate_lap_feats(conn, races_display):
                                     'track': rd['track_name']})
 
 
-def _drunk_curve(races_display):
-    """Per-player average lap per confirmed race, for the session page's
+def _drunk_curve(races_display, players):
+    """Per-player average lap per confirmed race, for the session and dashboard
     drunk-curve chart: [{player, points: [{race, track, avg}]}]."""
+    canon = {p.lower(): p for p in players}
     series = {}
     for rd in races_display:
         for name, laps in (rd.get('lap_times') or {}).items():
             vals = [lap for lap in laps if isinstance(lap, (int, float))]
             if not vals:
                 continue
+            name = canon.get(name.strip().lower(), name.strip())
             series.setdefault(name, []).append({
                 'race': rd['race_num'],
                 'track': rd['track_name'],
@@ -1339,7 +1341,7 @@ def session_detail(session_id):
                                [_place_sort_key(pos) for rd in races_display
                                 for pos, _ in rd['ordered_places']])),
                            fastlap=_fastest_lap(races_display),
-                           drunk_curve=_drunk_curve(races_display),
+                           drunk_curve=_drunk_curve(races_display, players_list),
                            watcher=watcher_online(session_id),
                            fanfare_style=get_setting('fanfare_style',
                                                      'takeover'),
@@ -1435,7 +1437,7 @@ def session_data(session_id):
         'players':       players_list,
         'player_colors': player_colors,
         'fastlap':       _fastest_lap(races_display),
-        'drunk_curve':   _drunk_curve(races_display),
+        'drunk_curve':   _drunk_curve(races_display, players_list),
         'fanfare_style': get_setting('fanfare_style', 'takeover'),
         'next_race_num': len(races_raw) + 1,
     })
@@ -2702,8 +2704,7 @@ def _current_tournament(conn):
 
 
 def _dashboard_payload(conn, trow):
-    """The tournament overview plus what the dashboard adds: the last
-    confirmed race and the fastest lap of the tournament."""
+    """Add confirmed results and lap curves by heat, plus tournament highlights."""
     overview = _tournament_overview(conn, trow)
     blocks = {b['session_id']: b for b in overview['groups']}
     if overview['final']:
@@ -2716,11 +2717,14 @@ def _dashboard_payload(conn, trow):
         "WHERE s.tournament_id = ? AND r.status = 'confirmed' "
         'ORDER BY r.confirmed_at, r.id', (trow['id'],)).fetchall()
 
+    displays = {sid: [] for sid in blocks}
+    for block in blocks.values():
+        block['races'] = []
     last_race = None
-    if races:
-        row = races[-1]
+    for row in races:
+        block = blocks[row['session_id']]
         rd = _race_display(row)
-        block = blocks.get(row['session_id'], {})
+        displays[row['session_id']].append(rd)
         colors = block.get('player_colors', {})
         # Same name matching and DQ rule as calculate_standings, so the
         # podium agrees with the standings beside it.
@@ -2742,6 +2746,7 @@ def _dashboard_payload(conn, trow):
                  else f"GROUP {block.get('label', '')}".strip())
         last_race = {
             'id':        row['id'],
+            'session_id': row['session_id'],
             # Sorts in confirmation order; the page flashes only a key
             # newer than any it has shown.
             'order_key': f"{row['confirmed_at']}#{row['id']:010d}",
@@ -2749,8 +2754,13 @@ def _dashboard_payload(conn, trow):
             'image_url': rd['image_url'],
             'heat':      title,
             'race_num':  row['race_num'],
-            'places':    places[:4],
+            'places':    places,
         }
+        block['races'].append(last_race)
+
+    for sid, block in blocks.items():
+        block['races'].sort(key=lambda race: race['race_num'])
+        block['drunk_curve'] = _drunk_curve(displays[sid], block['players'])
 
     fastest = None
     for track, rec in course_records(races).items():

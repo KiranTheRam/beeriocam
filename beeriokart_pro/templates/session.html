@@ -239,7 +239,7 @@
     </div>
 
     <!-- Drunk curve: average lap time per race, one line per player -->
-    <div class="card drunk-curve" id="drunkCurveBox" style="display:none;">
+    <div class="card drunk-curve" id="drunkCurveBox" hidden>
       <div class="dc-title">🍺 DRUNK CURVE <span class="dc-sub">avg lap per race</span></div>
       <div class="dc-chart" id="drunkCurveChart"></div>
       <div class="dc-legend" id="drunkCurveLegend"></div>
@@ -347,6 +347,7 @@
 {% endblock %}
 
 {% block extra_js %}
+<script src="{{ url_for('static', filename='js/drunk_curve.js') }}"></script>
 <script>
   // Inject server state for JS
   STATE.sessionId   = {{ session.id }};
@@ -372,9 +373,9 @@
   STATE.fanfareStyle = {{ fanfare_style | tojson }};
 
   // Drunk curve: server-computed series, drawn (and redrawn on live
-  // refresh) by renderDrunkCurve in main.js
+  // refresh) by renderDrunkCurve
   STATE.playerColors = {{ player_colors | tojson }};
-  renderDrunkCurve({{ drunk_curve | tojson }});
+  renderDrunkCurve({{ drunk_curve | tojson }}, STATE.players);
 
   // Live refresh of pending / confirmed races while the page is open
   startSessionPolling();

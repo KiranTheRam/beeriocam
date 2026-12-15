@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📺</text></svg>">
 </head>
-<!-- The idle-monitor view: one screen, no scrolling, no controls. Every
+<!-- The idle-monitor view: one screen, no scrolling. Every
      panel below is filled and refreshed by dashboard.js. -->
 <body class="dash-body" data-pinned="{{ pinned_id or '' }}">
   <div class="dash" id="dash">
@@ -28,6 +28,7 @@
     <div class="dash-headline rs-headline" id="dashHeadline">
       <span class="rs-what">WHAT'S NEXT</span>
       <span class="rs-line" id="dashHeadlineText">Loading…</span>
+      <div class="dash-progress" id="dashProgress"></div>
     </div>
 
     <main class="dash-main" id="dashMain">
@@ -43,6 +44,7 @@
   </div>
 
   <script src="{{ url_for('static', filename='js/live.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/drunk_curve.js') }}"></script>
   <script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
 </body>
 </html>

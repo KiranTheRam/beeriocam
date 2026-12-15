@@ -2,8 +2,8 @@
    Beerio Kart Pro, dashboard.js
    The tournament dashboard: a single, non-scrolling screen for a
    monitor that sits idle while everyone plays. Polls /dashboard/data
-   and redraws only when something changed. No controls; it is meant
-   to be looked at, not touched.
+   and redraws only when something changed. Defaults to live results until a
+   viewer selects a confirmed race.
    ═══════════════════════════════════════════════════════════ */
 
 const POLL_MS = 5000;
@@ -13,6 +13,12 @@ let _dLastJson = null;
 // like a new result. null = nothing painted yet (no flash on load).
 let _dLastKey = null;
 let _dTournamentId = null;
+let tournament = null;
+let selectedRaceId = null;
+
+function heats(o) {
+  return o.final ? [...o.groups, o.final] : o.groups;
+}
 
 function esc(s) {
   return String(s ?? '')
@@ -38,11 +44,19 @@ function rows(block) {
 
 // Race k of N as pips: filled = confirmed, dashed = waiting for review.
 function pips(block) {
+  const races = block.races || [];
   let html = '';
-  for (let i = 0; i < block.races_target; i++) {
-    const cls = i < block.race_count ? ' done'
-      : i < block.race_count + (block.pending_count || 0) ? ' pending' : '';
-    html += `<span class="dash-pip${cls}"></span>`;
+  for (let i = 0; i < Math.max(block.races_target, races.length); i++) {
+    const race = races[i];
+    if (race) {
+      const label = esc(`${race.heat} · Race ${race.race_num} · ${race.track}`);
+      html += `<button type="button" class="dash-pip done" data-race="${race.id}"
+        aria-pressed="${selectedRaceId === race.id}" aria-label="${label}"
+        title="${label}">${race.race_num}</button>`;
+    } else {
+      const pending = i < races.length + block.pending_count;
+      html += `<span class="dash-pip${pending ? ' pending' : ''}">${i + 1}</span>`;
+    }
   }
   return `<span class="dash-pips">${html}</span>`;
 }
@@ -78,7 +92,7 @@ function heatPlayers(heat) {
     `<span class="dash-player">${pdot(heat.player_colors[p])}${esc(p)}</span>`).join('');
 }
 
-function switchCard(card) {
+function switchCard(card, o) {
   const kind = card.capture ? '📸 AUTO' : '✍ MANUAL';
   let body;
   if (card.now) {
@@ -93,7 +107,7 @@ function switchCard(card) {
            `<div class="dash-now-head"><span class="dash-tag">NOW</span>` +
            `<span class="dash-heat">${esc(h.title)}</span></div>` +
            `<div class="dash-players">${heatPlayers(h)}</div>` +
-           `<div class="dash-now-foot">${pips(h)}<span class="dash-race">${status}</span>` +
+           `<div class="dash-now-foot">${pips(heats(o).find(b => b.session_id === h.session_id))}<span class="dash-race">${status}</span>` +
            `<span style="flex:1"></span>${live}</div></div>`;
     if (card.next.length) {
       const n = card.next[0];
@@ -116,7 +130,7 @@ function renderSwitches(o) {
   const cards = (o.run_sheet && o.run_sheet.switches) || [];
   el.innerHTML = cards.length
     ? `<h2 class="dash-section">🎮 ON THE SWITCHES</h2>` +
-      `<div class="dash-switch-list">${cards.map(switchCard).join('')}</div>`
+      `<div class="dash-switch-list">${cards.map(card => switchCard(card, o)).join('')}</div>`
     : '';
 }
 
@@ -144,11 +158,8 @@ function standingsTable(block, opts) {
 }
 
 function groupCard(g, wildcard) {
-  const prog = g.done
-    ? `<span class="dash-done">${g.race_count}/${g.races_target} ✓</span>`
-    : `<span class="dash-kind">${g.race_count}/${g.races_target} RACES</span>`;
   return `<div class="dash-card dash-group${g.done ? ' done' : ''}">` +
-         `<div class="dash-card-head"><span>GROUP ${esc(g.label)}</span>${prog}</div>` +
+         `<div class="dash-card-head"><span>GROUP ${esc(g.label)}</span>${pips(g)}</div>` +
          standingsTable(g, { advance: true, wildcard }) + '</div>';
 }
 
@@ -163,7 +174,7 @@ function renderCenter(o) {
       `<div class="champ-name">${esc((o.champion || '').toUpperCase())}</div>` +
       (st ? `<div class="champ-sub">Grand Final · ${st.points} pts · ${st.wins} win${st.wins === 1 ? '' : 's'}</div>` : '') +
       `</div>` +
-      (f ? `<div class="dash-card dash-final"><div class="dash-card-head"><span>👑 GRAND FINAL</span>` +
+      (f ? `<div class="dash-card dash-final"><div class="dash-card-head"><span>👑 GRAND FINAL</span>${pips(f)}` +
            `<span class="dash-done">FINAL STANDINGS</span></div>${standingsTable(f, { advance: false })}</div>` : '');
     return;
   }
@@ -185,20 +196,29 @@ function renderCenter(o) {
 // ── Right: last race, fastest lap, progress ───────────────────
 function renderSide(o) {
   const el = document.getElementById('dashSide');
-  const lr = o.last_race;
-  const medals = ['🥇', '🥈', '🥉', '4'];
+  const blocks = heats(o);
+  const races = blocks.flatMap(b => b.races);
+  const selected = races.find(r => r.id === selectedRaceId);
+  const lr = selected || o.last_race;
+  const block = blocks.find(b => b.session_id === lr?.session_id) || o.final || blocks[0];
+  const medals = { '1st': '🥇', '2nd': '🥈', '3rd': '🥉' };
+  const picker = `<select id="dashRace" aria-label="Race results">
+    <option value="">Latest race</option>` + races.map(r =>
+      `<option value="${r.id}" ${r === selected ? 'selected' : ''}>${esc(r.heat)} · R${r.race_num} · ${esc(r.track)}</option>`
+    ).join('') + '</select>';
   if (o.id !== _dTournamentId) { _dTournamentId = o.id; _dLastKey = null; }
-  const fresh = !!lr && _dLastKey !== null && lr.order_key > _dLastKey;
-  if (lr && (_dLastKey === null || lr.order_key > _dLastKey)) _dLastKey = lr.order_key;
-  else if (!lr && _dLastKey === null) _dLastKey = '';
+  const key = o.last_race?.order_key || '';
+  const fresh = !selected && _dLastKey !== null && key > _dLastKey;
+  if (_dLastKey === null || key > _dLastKey) _dLastKey = key;
   const last = lr
     ? `<div class="dash-card dash-last${fresh ? ' fresh' : ''}">` +
-      `<div class="dash-card-head"><span>🏁 LAST RACE</span>` +
-      `<span class="dash-kind">${esc(lr.heat)} · R${lr.race_num}</span></div>` +
+      `<div class="dash-card-head">${picker}` +
+      `${selected ? '<button class="dash-live" type="button">↩ Latest</button>'
+        : `<span class="dash-kind">${esc(lr.heat)} · R${lr.race_num}</span>`}</div>` +
       `<div class="dash-track"><img src="${esc(lr.image_url)}" alt="">` +
       `<span>${esc(lr.track)}</span></div>` +
-      `<ol class="dash-podium">${lr.places.map((p, i) =>
-        `<li><span class="dash-medal">${medals[i] || i + 1}</span>` +
+      `<ol class="dash-podium">${lr.places.map(p =>
+        `<li><span class="dash-medal">${medals[p.place] || esc(p.place)}</span>` +
         `<span class="dash-name">${pdot(p.color)}${esc(p.player)}</span>` +
         (p.dq ? `<span class="dash-pts dash-dq">DQ</span></li>`
               : `<span class="dash-pts">+${p.points}</span></li>`)).join('')}</ol></div>`
@@ -215,17 +235,38 @@ function renderSide(o) {
     : '';
 
   const pct = o.races_total ? Math.min(100, Math.round(100 * o.races_done / o.races_total)) : 0;
-  const prog =
-    `<div class="dash-card dash-progress"><div class="dash-card-head"><span>📈 TOURNAMENT</span>` +
-    `<span class="dash-kind">${o.races_done}/${o.races_total} RACES</span></div>` +
-    `<div class="dash-bar"><span style="width:${pct}%"></span></div></div>`;
+  document.getElementById('dashProgress').innerHTML =
+    `<span class="dash-kind">${o.races_done}/${o.races_total} RACES</span>` +
+    `<div class="dash-bar"><span style="width:${pct}%"></span></div>`;
 
-  el.innerHTML = last + fast + prog;
+  const heat = block === o.final ? 'Grand Final' : `Group ${esc(block.label)}`;
+  el.innerHTML = last + fast + `<div class="dash-card dash-curve">
+    <div class="dash-card-head"><span>DRUNK CURVE</span>
+      <span class="dash-kind">${heat} · Avg lap (s)</span></div>
+    <div id="drunkCurveBox">
+      <div class="dc-chart" id="drunkCurveChart"></div>
+      <div class="dc-legend" id="drunkCurveLegend"></div>
+    </div>
+    <div class="dash-free">Waiting for lap times from the same player in two confirmed races.</div>
+  </div>`;
+  renderDrunkCurve(block.drunk_curve, block.players, true);
+}
+
+function selectRace(id) {
+  selectedRaceId = id;
+  document.querySelectorAll('[data-race]').forEach(btn =>
+    btn.setAttribute('aria-pressed', Number(btn.dataset.race) === id));
+  renderSide(tournament);
 }
 
 // ── Apply + poll ──────────────────────────────────────────────
 function apply(data) {
   const o = data.tournament;
+  tournament = o;
+  if (!o || o.id !== _dTournamentId ||
+      !heats(o).some(b => b.races.some(r => r.id === selectedRaceId))) {
+    selectedRaceId = null;
+  }
   document.getElementById('dashEmpty').hidden = !!o;
   document.getElementById('dashMain').hidden = !o;
   document.getElementById('dashHeadline').hidden = !o;
@@ -255,8 +296,8 @@ async function poll() {
     if (!resp.ok || resp.redirected) throw new Error(`HTTP ${resp.status}`);
     const text = await resp.text();
     if (text !== _dLastJson) {
-      _dLastJson = text;
       apply(JSON.parse(text));
+      _dLastJson = text;
     }
     conn.classList.remove('off');
     conn.textContent = 'LIVE';
@@ -300,8 +341,23 @@ document.addEventListener('DOMContentLoaded', () => {
   document.addEventListener('visibilitychange', keepAwake);
   document.addEventListener('mousemove', wakeCursor);
   wakeCursor();
-  // Double-click anywhere toggles fullscreen.
-  document.addEventListener('dblclick', () => {
+  document.addEventListener('click', e => {
+    const btn = e.target.closest('[data-race]');
+    if (btn) {
+      const id = Number(btn.dataset.race);
+      selectRace(id === selectedRaceId ? null : id);
+    } else if (e.target.closest('.dash-live')) {
+      selectRace(null);
+      document.getElementById('dashRace')?.focus();
+    }
+  });
+  document.addEventListener('change', e => {
+    if (e.target.id !== 'dashRace') return;
+    selectRace(Number(e.target.value) || null);
+    document.getElementById('dashRace')?.focus();
+  });
+  document.addEventListener('dblclick', e => {
+    if (e.target.closest('button, select')) return;
     if (document.fullscreenElement) document.exitFullscreen?.();
     else document.documentElement.requestFullscreen?.();
   });
