@@ -387,6 +387,19 @@ def test_capture_retry_with_same_id_does_not_duplicate(client):
         [first.get_json()['race_id']]
 
 
+def test_reopened_capture_keeps_its_number_while_more_races_arrive(client):
+    login(client)
+    sid = make_session(client)
+    beerio.set_setting('auto_confirm', '1')
+    rid = capture_post(client, sid, ['P One', 'P Two'])['race_id']
+    assert client.post(f'/sessions/{sid}/races/{rid}/reopen').status_code == 200
+    assert client.get(f'/sessions/{sid}/data').get_json()['next_race_num'] == 2
+    capture_post(client, sid, ['P Two', 'P One'])
+    confirm(client, sid, rid)
+    races = client.get(f'/sessions/{sid}/data').get_json()['races']
+    assert [r['race_num'] for r in races] == [1, 2]
+
+
 def test_capture_review_note_shows_on_the_pending_race(client):
     login(client)
     sid = make_session(client)
@@ -756,6 +769,115 @@ def capture_post(c, sid, places):
                    f'{i + 1}th': p for i, p in enumerate(places)}}})
     assert r.status_code == 200
     return r.get_json()
+
+
+def test_simultaneous_finishes_and_retries_are_session_scoped(client):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    login(client)
+    tid = make_tournament(client, groups=named_groups(4, 4, 4, 4),
+                          switches=2, capture_switches=2).get_json()['id']
+    a, b, c, d = tdata(client, tid)['groups']
+    beerio.set_setting('auto_confirm', '1')
+    headers = {'X-Capture-Token': 'testtoken'}
+
+    def payload(group, key):
+        players = group['players']
+        return {'tournament_id': tid, 'switch': group['switch'],
+                'session_id': group['session_id'], 'capture_id': key,
+                'track_name': 'Track ' + group['label'],
+                'lap_times': {players[0]: [30 + group['switch']]},
+                'results': {'places': dict(zip(('1st', '2nd', '3rd', '4th'),
+                                               players))}}
+
+    # Both devices use the same local keys. Race the original requests,
+    # their retries, and the second finish against each other.
+    posts = [payload(g, key) for g in (a, b) for key in ('one', 'two')] * 2
+    gate = Barrier(len(posts))
+
+    def send(body):
+        with beerio.app.test_client() as worker:
+            gate.wait(timeout=5)
+            response = worker.post('/api/capture/race', headers=headers, json=body)
+            assert response.status_code == 200
+            return response.get_json()
+
+    with ThreadPoolExecutor(max_workers=len(posts)) as pool:
+        replies = list(pool.map(send, posts))
+    ids = [r['race_id'] for r in replies]
+    assert ids[:4] == ids[4:] and len(set(ids)) == 4
+    assert sum(bool(r.get('duplicate')) for r in replies) == 4
+    assert all(r['status'] == 'confirmed' for r in replies)
+
+    overview = dash(client, tid)['tournament']
+    assert overview['races_done'] == 4
+    assert [card['now']['session_id'] for card in overview['run_sheet']['switches']] == [
+        c['session_id'], d['session_id']]
+    for g in overview['groups'][:2]:
+        assert [r['race_num'] for r in g['races']] == [1, 2]
+        assert {r['track'] for r in g['races']} == {'Track ' + g['label']}
+        assert g['standings'][0]['player'] == g['players'][0]
+        assert g['standings'][0]['points'] == 30
+        races = client.get(f"/sessions/{g['session_id']}/data").get_json()['races']
+        assert all(r['lap_times'] == {g['players'][0]: [30 + g['switch']]}
+                   for r in races)
+
+    # An additional result from a filled heat, or a stale watcher still
+    # pointed at the other console, must never land in the new wave.
+    for body in (payload(a, 'extra'), dict(payload(d, 'extra'), switch=1),
+                 dict(payload(c, 'extra'), tournament_id=tid + 1),
+                 dict(payload(c, 'extra'), results={'places': {'1st': 'D1'}}),
+                 dict(payload(c, 'extra'), lap_times={'D1': [45]})):
+        assert client.post('/api/capture/race', headers=headers,
+                           json=body).status_code == 409
+    assert dash(client, tid)['tournament']['races_done'] == 4
+
+
+def test_switches_advance_independently_while_review_is_pending(client):
+    login(client)
+    tid = make_tournament(client, groups=named_groups(3, 3, 3, 3),
+                          switches=2, capture_switches=2).get_json()['id']
+    a, b, c, d = (g['session_id'] for g in tdata(client, tid)['groups'])
+    headers = {'X-Capture-Token': 'testtoken'}
+
+    def beat(switch, sid):
+        return client.post('/api/capture/heartbeat', headers=headers, json={
+            'tournament_id': tid, 'switch': switch, 'session_id': sid
+        }).get_json()['target']
+
+    # A wrong id must never make the other Switch look live.
+    assert beat(1, b)['id'] == a
+    assert not beerio.watcher_online(b)
+    assert beat(1, a)['id'] == a and beat(2, b)['id'] == b
+    capture_post(client, a, ['A1', 'A2', 'A3'])
+    capture_post(client, b, ['B1', 'B2', 'B3'])
+    last = capture_post(client, a, ['A2', 'A1', 'A3'])
+    assert beat(1, a)['id'] == c
+    assert beat(1, c)['id'] == c
+    assert not beerio.watcher_online(a)
+    one, two = tdata(client, tid)['run_sheet']['switches']
+    assert one['now']['session_id'] == c and one['now']['watcher']
+    assert one['review'][0]['session_id'] == a and not one['next']
+    assert two['now']['session_id'] == b and two['now']['watcher']
+    assert two['next'][0]['session_id'] == d
+
+    capture_post(client, c, ['C1', 'C2', 'C3'])
+    client.delete(f"/sessions/{a}/races/{last['race_id']}")
+    assert beat(1, c)['id'] == c
+    one, two = tdata(client, tid)['run_sheet']['switches']
+    assert one['now']['session_id'] == c and one['next'][0]['session_id'] == a
+    assert two['now']['session_id'] == b
+
+    client.post(f'/tournaments/{tid}/heats/{c}/switch', json={'switch': 2})
+    assert not beerio.watcher_online(c)
+    assert beat(1, c)['id'] == a
+    assert beat(2, b)['id'] == b
+    stale = client.post('/api/capture/race', headers=headers, json={
+        'tournament_id': tid, 'switch': 1, 'session_id': c,
+        'results': {'places': {'1st': 'C1'}}})
+    assert stale.status_code == 409
+    assert not beerio.watcher_online(c)
 
 
 def test_capture_targets_and_follow_heartbeat(client):
@@ -1358,6 +1480,25 @@ def test_dashboard_races_and_lap_curves_by_heat(client):
     assert ga['races'][1]['id'] == third
     assert ga['drunk_curve'][0]['points'] == [
         {'race': 2, 'track': 'Third', 'avg': 34.75}]
+
+
+def test_dashboard_rank_changes_use_latest_confirmation_in_each_heat(client):
+    login(client)
+    tid = make_tournament(client, switches=2).get_json()['id']
+    a, b = [g['session_id'] for g in tdata(client, tid)['groups']]
+    first = capture(client, a, {'1st': 'Maya', '2nd': 'Sam'})
+    confirm(client, a, first)
+    add_race(client, b, ['Alex', 'Dylan'])
+    add_race(client, a, ['Sam', 'Maya'])
+    ga, gb = dash(client, tid)['tournament']['groups']
+    assert ga['previous_order'] == ['Maya', 'Sam']
+    assert not gb['previous_order']
+    assert not ga['races'][0]['has_art']
+    assert client.post(f'/sessions/{a}/races/{first}/reopen').status_code == 200
+    confirm(client, a, first)
+    ga, gb = dash(client, tid)['tournament']['groups']
+    assert ga['previous_order'] == ['Sam', 'Maya']
+    assert not gb['previous_order']
 
 
 def test_dashboard_all_time_record_must_beat_old_laps(client):

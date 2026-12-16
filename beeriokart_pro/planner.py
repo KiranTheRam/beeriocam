@@ -258,7 +258,7 @@ def build_run_sheet(status, groups, final, switches, capture, champion=''):
                         'to finish the Grand Final.')
         else:
             action = 'play'
-            race = min(heat['race_count'] + 1, heat['races_target'])
+            race = min(_raced(heat) + 1, heat['races_target'])
             headline = (f'Grand Final on Switch {num}: race {race} of '
                         f'{heat["races_target"]}.')
         return {'action': action, 'headline': headline, 'switches': [card]}
@@ -267,12 +267,15 @@ def build_run_sheet(status, groups, final, switches, capture, champion=''):
     count = max([switches] + [g.get('switch') or 1 for g in groups])
     cards = []
     for num in range(1, count + 1):
-        queue = sorted((g for g in groups if (g.get('switch') or 1) == num),
-                       key=lambda g: (g.get('order') or 0, g.get('label', '')))
-        left = [_heat(g, f'GROUP {g.get("label", "")}')
-                for g in queue if not g.get('done')]
+        queue = [g for g in groups if (g.get('switch') or 1) == num]
+        current = next((g['session_id'] for g in queue if g.get('watcher')), None)
+        left = [_heat(g, f'GROUP {g["label"]}')
+                for g in _play_queue(queue, current)]
+        review = [_heat(g, f'GROUP {g["label"]}') for g in queue
+                  if _full(g) and not g.get('done')]
         cards.append({'num': num, 'capture': num <= capture,
                       'now': left[0] if left else None, 'next': left[1:],
+                      'review': review,
                       'free': not left, 'suggest': None,
                       'assigned': bool(queue)})
 
@@ -293,21 +296,18 @@ def build_run_sheet(status, groups, final, switches, capture, champion=''):
 
     playing = [f'{c["now"]["title"].title()} on Switch {c["num"]}'
                for c in cards if c['now']]
-    headline = f'Now playing: {_join(playing)}.'
+    headline = f'Now playing: {_join(playing)}.' if playing else ''
     upcoming = [f'{h["title"].title()} on Switch {c["num"]}'
                 for c in cards for h in c['next'][:1]]
     if upcoming:
         headline += f' Up next: {_join(upcoming)}.'
-    stuck = [c['now'] for c in cards if c['now']
-             and c['now']['pending_count']
-             and (c['now']['race_count'] + c['now']['pending_count']
-                  >= c['now']['races_target'])]
+    stuck = [h for c in cards for h in c['review']]
     action = 'play'
     if stuck:
         action = 'review'
         headline = (f'Review the captured races in '
-                    f'{_join(h["title"].title() for h in stuck)} to move '
-                    'on. ' + headline)
+                    f'{_join(h["title"].title() for h in stuck)}. '
+                    + headline).strip()
     return {'action': action, 'headline': headline, 'switches': cards}
 
 
@@ -322,6 +322,17 @@ def _full(block):
     waiting for review count: the players have moved on even if the
     admin has not confirmed yet."""
     return _raced(block) >= block.get('races_target', 0)
+
+
+def _play_queue(groups, current):
+    """The watcher and both displays must agree on who takes the seats."""
+    left = sorted((g for g in groups if not _full(g)),
+                  key=lambda g: (g.get('order') or 0, g.get('label', '')))
+    for i, heat in enumerate(left):
+        if heat.get('session_id') == current and _raced(heat):
+            left.insert(0, left.pop(i))
+            break
+    return left
 
 
 def capture_target(status, groups, final, switch, current=None):
@@ -341,12 +352,8 @@ def capture_target(status, groups, final, switch, current=None):
                 and not _full(final)):
             return final
         return None
-    queue = sorted((g for g in groups if (g.get('switch') or 1) == switch),
-                   key=lambda g: (g.get('order') or 0, g.get('label', '')))
-    left = [g for g in queue if not _full(g)]
-    for heat in left:
-        if heat.get('session_id') == current and _raced(heat):
-            return heat
+    left = _play_queue((g for g in groups if (g.get('switch') or 1) == switch),
+                       current)
     return left[0] if left else None
 
 

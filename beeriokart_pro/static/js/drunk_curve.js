@@ -12,10 +12,9 @@ function fmtLapSecs(s) {
   return `${m}:${(s - m * 60).toFixed(1).padStart(4, '0')}`;
 }
 
-function renderDrunkCurve(curve, order, compact = false) {
-  const box    = document.getElementById('drunkCurveBox');
-  const chart  = document.getElementById('drunkCurveChart');
-  const legend = document.getElementById('drunkCurveLegend');
+function renderDrunkCurve(curve, order, compact = false, box = document.getElementById('drunkCurveBox')) {
+  const chart  = box?.querySelector('.dc-chart');
+  const legend = box?.querySelector('.dc-legend');
   if (!box || !chart || !legend) return;
 
   const series = (curve || []).filter(s => (s.points || []).length);

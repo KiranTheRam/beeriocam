@@ -26,6 +26,23 @@ OUTBOX_PATH = Path(__file__).resolve().parent / "outbox.json"
 RETRY_WAITS = (5, 10, 20, 30, 60)
 
 
+def outbox_path(session, follow):
+    """One durable queue per watcher, stable across heat and USB changes."""
+    if follow is not None:
+        key = f"t{follow['tournament']['id']}-switch{follow['switch']}"
+    else:
+        key = f"session{session['id']}"
+    path = OUTBOX_PATH.with_name(f"outbox-{key}.json")
+    # Claim the pre-upgrade queue once even if two watchers start at once.
+    # Each legacy entry already contains its original destination session.
+    if not path.exists() and OUTBOX_PATH.exists():
+        try:
+            OUTBOX_PATH.rename(path)
+        except FileNotFoundError:
+            pass
+    return path
+
+
 class RacePoster:
     def __init__(self, client, path=OUTBOX_PATH, background=True):
         self.client = client
@@ -139,9 +156,16 @@ class RacePoster:
             if status is not None and 400 <= status < 500:
                 # The app understood and said no (session deleted, bad
                 # data): retrying would only say no again.
+                detail = str(exc)
+                if status == 409 and self.path:
+                    # A heat was moved or filled while offline. Preserve
+                    # the frame, order and splits for manual recovery.
+                    saved = self.path.with_name(
+                        f"{self.path.stem}-conflict-{entry['capture_id']}.json")
+                    saved.write_text(json.dumps(entry), encoding="utf-8")
+                    detail += f" Saved for review in {saved.name}"
                 self._finish(entry)
-                self._results.put(("rejected", entry["capture_id"],
-                                   str(exc)))
+                self._results.put(("rejected", entry["capture_id"], detail))
                 return
             with self._lock:
                 entry["tries"] += 1

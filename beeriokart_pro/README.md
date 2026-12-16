@@ -1,5 +1,10 @@
 # beeriokart_pro
 
+For simultaneous tournament races, select **2 Switches** and **All with
+capture**, then [start one watcher per Switch](../capture_host/README.md#running-two-switches-at-once).
+The run sheet advances each console independently. Only confirmed races
+count toward standings.
+
 ## Sign-in (Cloudflare Access SSO)
 
 There are no passwords. The app sits behind a Cloudflare Access (Zero

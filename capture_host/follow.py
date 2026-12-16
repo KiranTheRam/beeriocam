@@ -53,6 +53,7 @@ class SwitchFollower:
         self._current_id = target.get("id") if target else None
         self._gone = False
         self._thread = None
+        self.device_lost = threading.Event()
 
     @property
     def label(self):
@@ -72,6 +73,9 @@ class SwitchFollower:
         """One heartbeat: tell the app this watcher is alive and record
         which heat it says this Switch should be capturing. An
         unreachable app changes nothing, the current heat is kept."""
+        if self.device_lost.is_set():
+            # Let this Switch's live badge expire while USB reconnects.
+            return
         reply = self.client.follow_heartbeat(
             self.tournament["id"], self.switch, session_id=self._current_id)
         if reply is None:
