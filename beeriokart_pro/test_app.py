@@ -1326,6 +1326,40 @@ def test_dashboard_last_race_is_last_confirmed(client):
     assert lr['id'] == held and lr['heat'] == 'GROUP A'
 
 
+def test_dashboard_races_and_lap_curves_by_heat(client):
+    login(client)
+    tid = make_tournament(client).get_json()['id']
+    a, b = [g['session_id'] for g in tdata(client, tid)['groups']]
+    first = capture(client, a, {'1st': 'Maya'}, {'maya ': [30.5, 32, 33.5]})
+    confirm(client, a, first, 'First')
+    add_race(client, a, ['Ishaan', 'Maya'], 'Untimed')
+    third = capture(client, a, {'1st': 'Maya'}, {'Maya': [34, 35.5]})
+    confirm(client, a, third, 'Third')
+    capture(client, a, {'1st': 'Maya'}, {'Maya': [99]})  # pending
+    other = capture(client, b, {'1st': 'Alex'}, {'Alex': [40]})
+    confirm(client, b, other)
+
+    o = dash(client, tid)['tournament']
+    ga, gb = o['groups']
+    assert o['last_race'] == gb['races'][0]
+    assert [(r['race_num'], r['track']) for r in ga['races']] == [
+        (1, 'First'), (2, 'Untimed'), (3, 'Third')]
+    assert ga['races'][1]['places'][0]['player'] == 'Ishaan'
+    assert ga['drunk_curve'] == [{'player': 'Maya', 'points': [
+        {'race': 1, 'track': 'First', 'avg': 32},
+        {'race': 3, 'track': 'Third', 'avg': 34.75}]}]
+    assert gb['drunk_curve'][0]['player'] == 'Alex'
+    assert ga['drunk_curve'] == client.get(
+        f'/sessions/{a}/data').get_json()['drunk_curve']
+
+    assert client.delete(f'/sessions/{a}/races/{first}').status_code == 200
+    ga = dash(client, tid)['tournament']['groups'][0]
+    assert [r['race_num'] for r in ga['races']] == [1, 2]
+    assert ga['races'][1]['id'] == third
+    assert ga['drunk_curve'][0]['points'] == [
+        {'race': 2, 'track': 'Third', 'avg': 34.75}]
+
+
 def test_dashboard_all_time_record_must_beat_old_laps(client):
     login(client)
     sid = make_session(client, players=('P One', 'P Two'))
