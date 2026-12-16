@@ -6,6 +6,7 @@
   <title>📺 Dashboard – Beerio Kart Pro</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📺</text></svg>">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
 </head>
 <!-- The idle-monitor view: one screen, no scrolling. Every
      panel below is filled and refreshed by dashboard.js. -->
@@ -13,35 +14,29 @@
   <div class="dash" id="dash">
 
     <header class="dash-top">
-      <div class="dash-title marquee"><h1 id="dashName">BEERIO KART PRO</h1></div>
-      <div class="status-strip dash-strip" id="dashStrip">
-        <span class="status-step" data-step="group">GROUP STAGE</span>
-        <span class="status-step" data-step="final">GRAND FINAL</span>
-        <span class="status-step" data-step="complete">CHAMPION</span>
-      </div>
-      <div class="dash-clock">
-        <span id="dashClock">--:--</span>
-        <span class="dash-conn" id="dashConn" title="Live">LIVE</span>
-      </div>
+      <span class="checkers" aria-hidden="true"></span>
+      <h1 id="dashName">Beerio Kart Pro</h1>
+      <div id="dashStage"></div>
+      <div class="dash-clock"><span id="dashConn">LIVE</span><time id="dashClock"></time></div>
     </header>
-
-    <div class="dash-headline rs-headline" id="dashHeadline">
-      <span class="rs-what">WHAT'S NEXT</span>
-      <span class="rs-line" id="dashHeadlineText">Loading…</span>
-      <div class="dash-progress" id="dashProgress"></div>
-    </div>
-
-    <main class="dash-main" id="dashMain">
-      <section class="dash-col dash-switches" id="dashSwitches"></section>
-      <section class="dash-col dash-center" id="dashCenter"></section>
-      <section class="dash-col dash-side" id="dashSide"></section>
-    </main>
-
-    <div class="dash-empty" id="dashEmpty" hidden>
+    <main id="dashMain" hidden></main>
+    <footer id="dashFoot" hidden>
+      <div id="dashFast"></div>
+      <div id="dashProgress"></div>
+      <button id="history" type="button" aria-haspopup="dialog">Race history <span aria-hidden="true">↗</span></button>
+    </footer>
+    <div class="dash-empty" id="dashEmpty">
       <span class="insert-coin">INSERT COIN</span>
-      <p id="dashEmptyMsg">No tournament yet. Start one and it shows up here by itself.</p>
+      <p id="dashEmptyMsg">Loading tournament…</p>
     </div>
   </div>
+  <dialog id="raceDialog" aria-label="Race history">
+    <div class="history-head">
+      <select id="dashRace" aria-label="Race results"></select>
+      <button type="button" id="closeHistory">Back to live</button>
+    </div>
+    <div id="raceDetail"></div>
+  </dialog>
 
   <script src="{{ url_for('static', filename='js/live.js') }}"></script>
   <script src="{{ url_for('static', filename='js/drunk_curve.js') }}"></script>

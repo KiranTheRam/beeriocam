@@ -1117,6 +1117,11 @@ def _get_track_wiki_map():
     return _track_wiki_map
 
 
+def _has_track_art(slug):
+    return bool(slug) and os.path.basename(slug) == slug and os.path.isfile(
+        os.path.join(app.static_folder, 'img', 'tracks', f'{slug}.png'))
+
+
 def track_image_path(slug):
     """Always the local /track-img route: it serves the PNG downloaded at
     startup and falls back to an SVG placeholder, so it never 404s and
@@ -1132,8 +1137,7 @@ def track_image_path(slug):
 @app.route('/track-img/<slug>')
 def track_img(slug):
     """Serve local PNG if it exists, otherwise inline SVG placeholder. Never 404."""
-    path = os.path.join(app.static_folder, 'img', 'tracks', f'{slug}.png')
-    if os.path.exists(path):
+    if _has_track_art(slug):
         return send_from_directory(os.path.join(app.static_folder, 'img', 'tracks'), f'{slug}.png')
     return track_placeholder(slug)
 
@@ -2789,6 +2793,7 @@ def _dashboard_payload(conn, trow):
             'order_key': f"{row['confirmed_at']}#{row['id']:010d}",
             'track':     row['track_name'],
             'image_url': rd['image_url'],
+            'has_art':   _has_track_art(row['track_slug']),
             'heat':      title,
             'race_num':  row['race_num'],
             'places':    places,
@@ -2796,6 +2801,11 @@ def _dashboard_payload(conn, trow):
         block['races'].append(last_race)
 
     for sid, block in blocks.items():
+        # Compare against the standings just before the latest confirmation
+        # in this heat. A reopened race can have an earlier race number.
+        previous = sorted(displays[sid][:-1], key=lambda r: r['race_num'])
+        block['previous_order'] = [name for name, _ in calculate_standings(
+            previous, canonical_players=block['players'])]
         block['races'].sort(key=lambda race: race['race_num'])
         block['drunk_curve'] = _drunk_curve(displays[sid], block['players'])
 
@@ -2816,6 +2826,7 @@ def _dashboard_payload(conn, trow):
             'player':    fastest['player'],
             'track':     fastest['track'],
             'time':      _fmt_secs(fastest['time']),
+            'seconds':   fastest['time'],
             'image_url': track_image_path(fastest['slug']),
             'all_time':  prior is None or fastest['time'] < prior['time'],
         }

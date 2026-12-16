@@ -1482,6 +1482,25 @@ def test_dashboard_races_and_lap_curves_by_heat(client):
         {'race': 2, 'track': 'Third', 'avg': 34.75}]
 
 
+def test_dashboard_rank_changes_use_latest_confirmation_in_each_heat(client):
+    login(client)
+    tid = make_tournament(client, switches=2).get_json()['id']
+    a, b = [g['session_id'] for g in tdata(client, tid)['groups']]
+    first = capture(client, a, {'1st': 'Maya', '2nd': 'Sam'})
+    confirm(client, a, first)
+    add_race(client, b, ['Alex', 'Dylan'])
+    add_race(client, a, ['Sam', 'Maya'])
+    ga, gb = dash(client, tid)['tournament']['groups']
+    assert ga['previous_order'] == ['Maya', 'Sam']
+    assert not gb['previous_order']
+    assert not ga['races'][0]['has_art']
+    assert client.post(f'/sessions/{a}/races/{first}/reopen').status_code == 200
+    confirm(client, a, first)
+    ga, gb = dash(client, tid)['tournament']['groups']
+    assert ga['previous_order'] == ['Sam', 'Maya']
+    assert not gb['previous_order']
+
+
 def test_dashboard_all_time_record_must_beat_old_laps(client):
     login(client)
     sid = make_session(client, players=('P One', 'P Two'))
