@@ -69,11 +69,14 @@ class FlaskClient:
     def post_capture(self, session_id, results, total_times=None,
                      lap_times=None, track_name=None, track_slug=None,
                      frame_jpeg=None, track_hint=None, needs_review=False,
-                     capture_id=None, review_note=""):
+                     capture_id=None, review_note="", tournament_id=None,
+                     switch=None):
         """Post a captured race. Returns the server JSON:
         {success, race_id, status, missing_players}. `capture_id` makes
         a retry safe: the app answers a repeat with the race it has."""
         payload = {"session_id": session_id, "results": results}
+        if tournament_id is not None or switch is not None:
+            payload.update(tournament_id=tournament_id, switch=switch)
         if capture_id:
             payload["capture_id"] = capture_id
         if review_note:
@@ -147,6 +150,10 @@ class FlaskClient:
                 timeout=5)
         except requests.RequestException:
             return None
+        if resp.status_code == 400:
+            # The operator may have reduced the Switch count. Stop
+            # capturing the old heat, but keep polling for a new seat.
+            return {"target": None}
         if resp.status_code == 404:
             return {"gone": True}
         if resp.status_code != 200:

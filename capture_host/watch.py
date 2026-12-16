@@ -367,6 +367,10 @@ def resolve_device(args, devices):
     #    never grabbed by accident.
     matches = [i for i, n in enumerate(devices)
                if n and DEFAULT_NAME.lower() in n.lower()]
+    if len(matches) > 1:
+        print_device_list(devices)
+        raise WatcherError("Multiple ShadowCasts found. Start one watcher "
+                           "per Switch with a different --device N.")
     if matches:
         index = matches[0]
         print(f"Auto-selected [{index}] {devices[index]}")
@@ -428,15 +432,16 @@ class DeviceLink:
     """The open capture device, plus what it takes to open it again.
 
     Reads and settings pass straight through to the OpenCV capture.
-    reopen() is for when the stick drops out: it tries the same index
-    first, then looks the device up by name, since an unplugged stick
-    can come back under a different number."""
+    When identical sticks share a name, only reopen the original index
+    once the original set of devices is back."""
 
     def __init__(self, cap, index, device_name, backend, width, height,
-                 fps):
+                 fps, devices=()):
         self.cap = cap
         self.index = index
         self.device_name = device_name
+        self.same_name = [i for i, name in enumerate(devices)
+                          if name == device_name]
         self.backend = backend
         self.size = (width, height, fps)
 
@@ -454,9 +459,14 @@ class DeviceLink:
             devices = list_devices()
         except WatcherError:
             devices = []
-        named = [i for i, n in enumerate(devices)
-                 if n and n == self.device_name and i != self.index]
-        candidates += named
+        named = [i for i, n in enumerate(devices) if n == self.device_name]
+        if len(self.same_name) > 1:
+            if named != self.same_name:
+                return False
+        elif len(named) == 1:
+            candidates = named
+        elif self.same_name and any(devices):
+            return False
         for index in candidates:
             try:
                 self.cap = open_capture(index, self.backend, *self.size)
@@ -676,7 +686,7 @@ def save_screenshot(frame, log=print):
     """Save the raw frame (no overlay) so it is usable as a reference image."""
     SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
-    path = SCREENSHOT_DIR / f"capture_{stamp}.png"
+    path = SCREENSHOT_DIR / f"capture_{stamp}_{os.getpid()}.png"
     cv2.imwrite(str(path), frame)
     log(f"Saved screenshot: {path}")
 
@@ -701,7 +711,7 @@ class ClipRecorder:
         if self._writer is None:
             SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            self._path = SCREENSHOT_DIR / f"clip_{stamp}.mp4"
+            self._path = SCREENSHOT_DIR / f"clip_{stamp}_{os.getpid()}.mp4"
             height, width = frame.shape[:2]
             self._writer = cv2.VideoWriter(
                 str(self._path), cv2.VideoWriter_fourcc(*"mp4v"),
@@ -804,6 +814,8 @@ def run_preview(cap, device_name, mirror, flow=None, ui=None):
                 )
             if lost_at is None:
                 lost_at = time.monotonic()
+                if flow and flow.follower:
+                    flow.follower.device_lost.set()
                 say("Lost the capture device - reconnecting. Check the "
                     "ShadowCast's USB and HDMI cables.")
                 if ui:
@@ -812,6 +824,8 @@ def run_preview(cap, device_name, mirror, flow=None, ui=None):
             if flow:
                 flow.status = "capture device lost - reconnecting..."
             if cap.reopen():
+                if flow and flow.follower:
+                    flow.follower.device_lost.clear()
                 say(f"Capture device back after "
                     f"{time.monotonic() - lost_at:.0f}s.")
                 lost_at = None
@@ -878,7 +892,8 @@ def run_preview(cap, device_name, mirror, flow=None, ui=None):
         # on; the title keeps saying which one it is on.
         if flow and flow.session_name != titled:
             titled = flow.session_name
-            cv2.setWindowTitle(WINDOW_NAME, f"Beeriocam - {titled}")
+            switch = f"Switch {flow.follower.switch} - " if flow.follower else ""
+            cv2.setWindowTitle(WINDOW_NAME, f"Beeriocam - {switch}{titled}")
 
         display = frame.copy()
         if mirror:
@@ -1050,7 +1065,7 @@ def build_flow(config, client, session, args, log=print, follow=None):
         log(f"{len(templates)} track name(s) known so far.")
 
     from vision.claude_helper import helper_from_config
-    from poster import RacePoster
+    from poster import RacePoster, outbox_path
     helper = helper_from_config(config, log=log)
 
     flow = CaptureFlow(reader, client, session, detector, character_map,
@@ -1061,7 +1076,8 @@ def build_flow(config, client, session, args, log=print, follow=None):
                        lap_reader=lap_reader,
                        track_scanner=TrackScanner(),
                        track_matcher=TrackMatcher(templates),
-                       helper=helper, poster=RacePoster(client))
+                       helper=helper,
+                       poster=RacePoster(client, path=outbox_path(session, follow)))
     if flow.poster.pending:
         log(f"{flow.poster.pending} race(s) from last time are still in "
             "the outbox - sending them now.")
@@ -1211,7 +1227,7 @@ def main(argv=None):
                 open_capture(index, BACKENDS[args.backend],
                              args.width, args.height, args.fps),
                 index, device_name, BACKENDS[args.backend],
-                args.width, args.height, args.fps)
+                args.width, args.height, args.fps, devices=devices)
         except WatcherError as exc:
             if str(exc) == _OPEN_FAILED:
                 raise WatcherError(
@@ -1224,6 +1240,7 @@ def main(argv=None):
             if args.check:
                 measure_capture(cap)
             else:
+                device_name = f"[{index}] {device_name}"
                 run_watcher = None
                 if not args.no_tui:
                     try:

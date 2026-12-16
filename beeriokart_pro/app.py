@@ -211,10 +211,16 @@ def points_legend(max_place=None):
 
 
 # ── DB helpers ────────────────────────────────────────────────
-def get_db():
+def get_db(*, snapshot=False, write=False):
+    """Use a single snapshot for multi-query live views. Reserve the writer
+    before reading state that determines what a request will write."""
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    if write:
+        conn.execute("BEGIN IMMEDIATE")
+    elif snapshot:
+        conn.execute("BEGIN")
     return conn
 
 
@@ -279,6 +285,9 @@ def init_db():
             conn.commit()
         except sqlite3.OperationalError:
             pass  # Column already exists
+
+    conn.execute("CREATE INDEX IF NOT EXISTS races_session_capture "
+                 "ON races(session_id, capture_id)")
 
     # Settings store; holds the capture token. Generated on first boot
     # (seeded from the CAPTURE_TOKEN env var if one is set) so the
@@ -911,13 +920,30 @@ def _drunk_curve(races_display, players):
 # The capture host beacons every few seconds while it runs; the session
 # page shows a "capture live" badge while the beacons are fresh. Kept in
 # memory, presence is ephemeral and the app is a single process.
-_watcher_seen = {}          # session_id -> time.time() of the last beat
+_watcher_seen = {}  # session id or (tournament, switch) -> (session id, time)
+_watcher_lock = threading.Lock()
 WATCHER_STALE_SECONDS = 15
 
 
+def _watcher_beat(source, session_id):
+    # One live badge per follower, even when the previous heat ended
+    # less than WATCHER_STALE_SECONDS ago.
+    now = time.monotonic()
+    with _watcher_lock:
+        for key, (_, seen) in list(_watcher_seen.items()):
+            if now - seen >= WATCHER_STALE_SECONDS:
+                del _watcher_seen[key]
+        if session_id is None:
+            _watcher_seen.pop(source, None)
+        else:
+            _watcher_seen[source] = (session_id, now)
+
+
 def watcher_online(session_id):
-    seen = _watcher_seen.get(session_id)
-    return bool(seen and time.time() - seen < WATCHER_STALE_SECONDS)
+    now = time.monotonic()
+    with _watcher_lock:
+        return any(sid == session_id and now - seen < WATCHER_STALE_SECONDS
+                   for sid, seen in _watcher_seen.values())
 
 
 # ── Tournaments ───────────────────────────────────────────────
@@ -1263,10 +1289,17 @@ def delete_session(session_id):
     return jsonify({'success': True})
 
 
+def _next_race_number(conn, session_id):
+    # A reopened race reserves its number until it is confirmed or deleted.
+    return conn.execute(
+        'SELECT COALESCE(MAX(race_num), 0) + 1 FROM races WHERE session_id = ?',
+        (session_id,)).fetchone()[0]
+
+
 @app.route('/sessions/<int:session_id>')
 @require_kart
 def session_detail(session_id):
-    conn = get_db()
+    conn = get_db(snapshot=True)
     sess = conn.execute('SELECT * FROM sessions WHERE id = ?', (session_id,)).fetchone()
     if not sess:
         conn.close()
@@ -1283,6 +1316,7 @@ def session_detail(session_id):
         (session_id,)
     ).fetchall()
     races_display = [_race_display(r) for r in races_raw]
+    next_num = _next_race_number(conn, session_id)
     _annotate_lap_feats(conn, races_display)
 
     sess_dict    = dict(sess)
@@ -1346,7 +1380,7 @@ def session_detail(session_id):
                            fanfare_style=get_setting('fanfare_style',
                                                      'takeover'),
                            tournament=tournament,
-                           next_race_num=len(races_raw) + 1)
+                           next_race_num=next_num)
 
 
 def _decorate_pending(pending_display, players_list):
@@ -1402,7 +1436,7 @@ def session_data(session_id):
     """Everything the session page needs to redraw its lists without a
     reload: display-ready races and pending races, standings, and the
     fastest-lap callout."""
-    conn = get_db()
+    conn = get_db(snapshot=True)
     sess = conn.execute('SELECT * FROM sessions WHERE id = ?', (session_id,)).fetchone()
     if not sess:
         conn.close()
@@ -1418,6 +1452,7 @@ def session_data(session_id):
         (session_id,)
     ).fetchall()
     races_display = [_race_display(r) for r in races_raw]
+    next_num = _next_race_number(conn, session_id)
     _annotate_lap_feats(conn, races_display)
     conn.close()
 
@@ -1439,7 +1474,7 @@ def session_data(session_id):
         'fastlap':       _fastest_lap(races_display),
         'drunk_curve':   _drunk_curve(races_display, players_list),
         'fanfare_style': get_setting('fanfare_style', 'takeover'),
-        'next_race_num': len(races_raw) + 1,
+        'next_race_num': next_num,
     })
 
 
@@ -1454,13 +1489,8 @@ def add_race(session_id):
     if not track_name:
         return jsonify({'error': 'Track name is required'}), 400
 
-    conn     = get_db()
-    max_row  = conn.execute(
-        "SELECT COALESCE(MAX(race_num),0) as m FROM races "
-        "WHERE session_id = ? AND status = 'confirmed'",
-        (session_id,)
-    ).fetchone()
-    next_num = max_row['m'] + 1
+    conn     = get_db(write=True)
+    next_num = _next_race_number(conn, session_id)
 
     conn.execute(
         'INSERT INTO races (session_id, race_num, track_name, track_slug, results, confirmed_at) '
@@ -1570,16 +1600,19 @@ def update_race(session_id, race_id):
 
 def _remove_race(conn, session_id, race_id):
     """Delete a race and its capture files, renumber the session's
-    confirmed races, and commit."""
+    numbered races (including reopened ones), and commit."""
+    deleted = conn.execute('DELETE FROM races WHERE id = ? AND session_id = ?',
+                           (race_id, session_id))
+    if not deleted.rowcount:
+        conn.rollback()
+        return
     for path in (capture_image_path(race_id), track_hint_path(race_id)):
         try:
             os.remove(path)
         except OSError:
             pass  # manual race, or the file was never sent
-    conn.execute('DELETE FROM races WHERE id = ? AND session_id = ?',
-                 (race_id, session_id))
     remaining = conn.execute(
-        "SELECT id FROM races WHERE session_id = ? AND status = 'confirmed' "
+        "SELECT id FROM races WHERE session_id = ? AND race_num > 0 "
         "ORDER BY race_num",
         (session_id,)
     ).fetchall()
@@ -1592,7 +1625,7 @@ def _remove_race(conn, session_id, race_id):
 @app.route('/sessions/<int:session_id>/races/<int:race_id>', methods=['DELETE'])
 @require_kart
 def delete_race(session_id, race_id):
-    conn = get_db()
+    conn = get_db(write=True)
     _remove_race(conn, session_id, race_id)
 
     races_raw    = conn.execute(
@@ -1766,7 +1799,7 @@ def update_tournament(tournament_id):
     recorded race results, lap/total times, and the champion. Group
     membership and seat order stay fixed (that is the draw)."""
     data = request.get_json(silent=True) or {}
-    conn = get_db()
+    conn = get_db(write=True)
     trow = conn.execute('SELECT * FROM tournaments WHERE id = ?',
                         (tournament_id,)).fetchone()
     if not trow or _is_night(trow):
@@ -1896,6 +1929,10 @@ def _seat_heat(conn, tournament_id, session_id, switch):
         (tournament_id, switch, session_id)).fetchone()['m']
     conn.execute('UPDATE sessions SET switch_num = ?, play_order = ? '
                  'WHERE id = ?', (switch, last + 1, session_id))
+    with _watcher_lock:
+        for key, (sid, _) in list(_watcher_seen.items()):
+            if sid == session_id and isinstance(key, tuple):
+                del _watcher_seen[key]
 
 
 def _quietest_switch(conn, tournament_id, switches):
@@ -1917,7 +1954,7 @@ def tournament_move_heat(tournament_id, session_id):
     {switch}. It joins the back of that Switch's queue, so moving a
     waiting heat onto a free Switch makes it the one playing there."""
     data = request.get_json(silent=True) or {}
-    conn = get_db()
+    conn = get_db(write=True)
     trow = conn.execute(
         "SELECT switches FROM tournaments WHERE id = ? "
         "AND kind = 'tournament'", (tournament_id,)).fetchone()
@@ -1948,7 +1985,7 @@ def tournament_detail(tournament_id):
     # Viewers get the page read-only: the admin controls are hidden by
     # role (body.role-viewer in CSS) and every mutating route below
     # keeps its admin guard.
-    conn = get_db()
+    conn = get_db(snapshot=True)
     trow = conn.execute('SELECT * FROM tournaments WHERE id = ?',
                         (tournament_id,)).fetchone()
     if not trow:
@@ -1968,7 +2005,7 @@ def tournament_state(tournament_id):
     """Cheap poll target for the tournament page, mirroring
     session_state across every child session. The page refetches the
     full overview when any of this changes."""
-    conn = get_db()
+    conn = get_db(snapshot=True)
     trow = conn.execute(
         'SELECT status, switches, capture_switches, races_per_heat '
         "FROM tournaments WHERE id = ? AND kind = 'tournament'",
@@ -2000,7 +2037,7 @@ def tournament_state(tournament_id):
 @app.route('/tournaments/<int:tournament_id>/data')
 @require_auth
 def tournament_data(tournament_id):
-    conn = get_db()
+    conn = get_db(snapshot=True)
     trow = conn.execute('SELECT * FROM tournaments WHERE id = ?',
                         (tournament_id,)).fetchone()
     if not trow or _is_night(trow):
@@ -2021,7 +2058,7 @@ def tournament_advance(tournament_id):
     data  = request.get_json(silent=True) or {}
     picks = [str(p).strip() for p in (data.get('players') or [])
              if str(p).strip()]
-    conn = get_db()
+    conn = get_db(write=True)
     trow = conn.execute('SELECT * FROM tournaments WHERE id = ?',
                         (tournament_id,)).fetchone()
     if not trow:
@@ -2075,7 +2112,7 @@ def tournament_complete(tournament_id):
     """Crown the champion: the final's standings leader, or an explicit
     {champion} override naming one of the finalists."""
     data = request.get_json(silent=True) or {}
-    conn = get_db()
+    conn = get_db(write=True)
     trow = conn.execute('SELECT * FROM tournaments WHERE id = ?',
                         (tournament_id,)).fetchone()
     if not trow:
@@ -2412,7 +2449,7 @@ def create_night():
 @require_auth
 def night_detail(night_id):
     # Viewers get the page read-only, like tournaments.
-    conn = get_db()
+    conn = get_db(snapshot=True)
     trow = _get_night(conn, night_id)
     if not trow:
         conn.close()
@@ -2425,7 +2462,7 @@ def night_detail(night_id):
 @app.route('/nights/<int:night_id>/data')
 @require_auth
 def night_data(night_id):
-    conn = get_db()
+    conn = get_db(snapshot=True)
     trow = _get_night(conn, night_id)
     if not trow:
         conn.close()
@@ -2815,7 +2852,7 @@ def tournament_dashboard_data():
     """Poll target for the dashboard. ?t=<id> pins a tournament;
     otherwise this is whatever _current_tournament picks, so a new
     tournament takes over the screen by itself."""
-    conn = get_db()
+    conn = get_db(snapshot=True)
     tid = request.args.get('t', type=int)
     trow = (conn.execute("SELECT * FROM tournaments WHERE id = ? "
                          "AND kind = 'tournament'", (tid,)).fetchone()
@@ -2978,7 +3015,7 @@ def capture_targets():
     be capturing right now. A watcher that follows a Switch re-points
     itself as the run sheet moves on, instead of being restarted for
     every heat."""
-    conn = get_db()
+    conn = get_db(snapshot=True)
     tournaments = []
     for trow in conn.execute(
             "SELECT * FROM tournaments WHERE status != 'complete' "
@@ -3042,7 +3079,7 @@ def capture_heartbeat():
             current       = int(session_id) if session_id else None
         except (TypeError, ValueError):
             return jsonify({'error': 'ids must be numbers'}), 400
-        conn = get_db()
+        conn = get_db(snapshot=True)
         trow = conn.execute('SELECT * FROM tournaments WHERE id = ?',
                             (tournament_id,)).fetchone()
         if not trow:
@@ -3053,18 +3090,18 @@ def capture_heartbeat():
             return jsonify({'error': 'This tournament has Switches '
                                      f"1-{trow['switches']}"}), 400
         target = _switch_targets(conn, trow, current=current)[switch]
+        # Never light another Switch's badge from a stale session id.
+        # A follower changing rosters will report its new id next beat.
+        seen = target['id'] if target and current in (None, target['id']) else None
+        _watcher_beat((tournament_id, switch), seen)
         conn.close()
-        # The badge belongs to the heat the watcher is actually on; it
-        # catches up to a new target between races.
-        seen = current or (target['id'] if target else None)
-        if seen:
-            _watcher_seen[seen] = time.time()
         return jsonify({'success': True, 'status': trow['status'],
                         'target': target})
     if not session_id:
         return jsonify({'error': 'session_id is required'}), 400
     try:
-        _watcher_seen[int(session_id)] = time.time()
+        sid = int(session_id)
+        _watcher_beat(sid, sid)
     except (TypeError, ValueError):
         return jsonify({'error': 'session_id must be a number'}), 400
     return jsonify({'success': True})
@@ -3091,10 +3128,21 @@ def capture_race():
 
     if not session_id:
         return jsonify({'error': 'session_id is required'}), 400
-    if not isinstance(results, dict) or not results.get('places'):
+    if (not isinstance(results, dict) or not isinstance(results.get('places'), dict)
+            or not results['places']):
         return jsonify({'error': 'results.places is required'}), 400
 
-    conn = get_db()
+    following = 'tournament_id' in data or 'switch' in data
+    if following:
+        try:
+            tournament_id = int(data['tournament_id'])
+            switch = int(data['switch'])
+        except (KeyError, TypeError, ValueError):
+            return jsonify({'error': 'Provide both tournament_id and switch'}), 400
+
+    # A simultaneous retry, review or manual entry must see the result
+    # of the previous write before checking capacity or assigning a number.
+    conn = get_db(write=True)
     sess = conn.execute('SELECT id, players FROM sessions WHERE id = ?',
                         (session_id,)).fetchone()
     if not sess:
@@ -3105,21 +3153,44 @@ def capture_race():
         # A retry of a post that did arrive (the reply was what got
         # lost): answer as before instead of adding the race again.
         seen = conn.execute(
-            'SELECT id, status FROM races WHERE capture_id = ?',
-            (capture_id,)).fetchone()
+            'SELECT id, status FROM races WHERE session_id = ? AND capture_id = ?',
+            (session_id, capture_id)).fetchone()
         if seen:
             conn.close()
             return jsonify({'success': True, 'race_id': seen['id'],
                             'status': seen['status'], 'missing_players': [],
                             'duplicate': True})
 
+    if following:
+        # Validate the original destination, never redirect a delayed post
+        # to today's roster. A lost acknowledgement above is still safe
+        # to retry after the Switch has advanced.
+        trow = conn.execute('SELECT * FROM tournaments WHERE id = ?',
+                            (tournament_id,)).fetchone()
+        target = (_switch_targets(conn, trow, current=sess['id']).get(switch)
+                  if trow else None)
+        if not target or target['id'] != sess['id']:
+            conn.close()
+            return jsonify({'error': 'This heat is no longer the capture target '
+                                     f'for Switch {switch}. Check the run sheet.'}), 409
+
     # Session players the capture did not see (case-insensitive).
     read_names = {str(n).strip().lower()
                   for n in results.get('places', {}).values()}
-    missing = [p for p in json.loads(sess['players'] or '[]')
-               if p.strip().lower() not in read_names]
+    players = json.loads(sess['players'] or '[]')
+    if following:
+        roster = {p.strip().lower() for p in players}
+        timed = {str(p).strip().lower() for times in (lap_times, total_times)
+                 if isinstance(times, dict) for p in times}
+        if (read_names | timed) - roster:
+            conn.close()
+            return jsonify({'error': 'Captured players do not match this heat. '
+                                     'Check the controller order.'}), 409
+    missing = [p for p in players if p.strip().lower() not in read_names]
 
-    auto_confirm = get_setting('auto_confirm', '0') == '1'
+    auto_confirm = conn.execute(
+        "SELECT 1 FROM settings WHERE key = 'auto_confirm' AND value = '1'"
+    ).fetchone() is not None
     # A race whose track name was seen but not recognised waits for
     # review even under auto-confirm: picking the track once teaches
     # the template, and every later race on it commits untouched.
@@ -3129,11 +3200,7 @@ def capture_race():
     needs_review = bool(data.get('needs_review'))
     status, race_num = 'proposed', 0
     if auto_confirm and not missing and not unknown_track and not needs_review:
-        max_row = conn.execute(
-            "SELECT COALESCE(MAX(race_num),0) as m FROM races "
-            "WHERE session_id = ? AND status = 'confirmed'",
-            (session_id,)).fetchone()
-        status, race_num = 'confirmed', max_row['m'] + 1
+        status, race_num = 'confirmed', _next_race_number(conn, session_id)
 
     cur = conn.execute(
         'INSERT INTO races (session_id, race_num, track_name, track_slug, '
@@ -3186,7 +3253,7 @@ CAPTURE_UNDO_MINUTES = 15
 def capture_undo_race(race_id):
     """Take back a race the watcher just posted (the dashboard's undo
     key). Only captured races, and only for a short while after."""
-    conn = get_db()
+    conn = get_db(write=True)
     race = conn.execute(
         'SELECT id, session_id, captured, captured_at FROM races '
         'WHERE id = ?', (race_id,)).fetchone()
@@ -3214,7 +3281,7 @@ def reopen_race(session_id, race_id):
     """Flip a confirmed captured race back to proposed so the review
     flow can fix it, the escape hatch for auto-confirmed races. The
     race keeps its number and returns to the standings on re-confirm."""
-    conn = get_db()
+    conn = get_db(write=True)
     race = conn.execute(
         'SELECT * FROM races WHERE id = ? AND session_id = ?',
         (race_id, session_id)).fetchone()
@@ -3244,7 +3311,7 @@ def confirm_race(session_id, race_id):
     """Commit a proposed race: assign a race number and flip it to
     confirmed. The admin may correct the track or results first."""
     data = request.get_json(silent=True) or {}
-    conn = get_db()
+    conn = get_db(write=True)
     race = conn.execute(
         'SELECT * FROM races WHERE id = ? AND session_id = ?',
         (race_id, session_id)
@@ -3266,15 +3333,7 @@ def confirm_race(session_id, race_id):
         return jsonify({'error': 'Track name is required'}), 400
 
     # A reopened race keeps its number; a fresh proposal gets the next.
-    if race['race_num']:
-        next_num = race['race_num']
-    else:
-        max_row = conn.execute(
-            "SELECT COALESCE(MAX(race_num),0) as m FROM races "
-            "WHERE session_id = ? AND status = 'confirmed'",
-            (session_id,)
-        ).fetchone()
-        next_num = max_row['m'] + 1
+    next_num = race['race_num'] or _next_race_number(conn, session_id)
 
     conn.execute(
         "UPDATE races SET status = 'confirmed', race_num = ?, track_name = ?, "

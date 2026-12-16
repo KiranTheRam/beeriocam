@@ -52,16 +52,20 @@ function _rsMove(heat, here, total) {
 }
 
 function _rsNow(heat, card, total) {
-  const race = Math.min(heat.race_count + 1, heat.races_target);
+  const played = heat.race_count + heat.pending_count;
+  const race = Math.min(played + 1, heat.races_target);
   const prog = heat.done
     ? `<span class="chip progress-chip done">${heat.race_count}/${heat.races_target} ✓</span>`
+    : played >= heat.races_target ? ''
     : `<span class="chip progress-chip">RACE ${race} OF ${heat.races_target}</span>`;
   const pend = heat.pending_count
     ? `<a class="chip pending-chip" href="/sessions/${heat.session_id}">` +
       `${heat.pending_count} TO REVIEW</a>` : '';
   // How this Switch's races reach the app.
   let how;
-  if (!card.capture) {
+  if (played >= heat.races_target) {
+    how = '';
+  } else if (!card.capture) {
     how = '<span class="rs-how">✍ Enter each race by hand</span>';
   } else if (heat.watcher) {
     how = `<span class="watcher-badge" data-watcher-sid="${heat.session_id}">CAPTURE LIVE</span>`;
@@ -98,9 +102,17 @@ function _rsCard(card, total) {
            `<div class="rs-slot-foot admin-only">` +
            `<button class="btn btn-green btn-nav" onclick="moveHeat(${h.session_id}, ${card.num})">` +
            `▶ PLAY ${esc(h.title)} HERE</button></div></div>`;
+  } else if (card.review?.length) {
+    body = '';
   } else {
     body = '<div class="rs-slot free"><div class="rs-free">DONE</div>' +
            '<div class="rs-players">Nothing left to play here.</div></div>';
+  }
+  for (const h of card.review || []) {
+    body += `<div class="rs-slot next"><div class="rs-slot-head">` +
+            `<span class="rs-heat">${esc(h.title)}</span>` +
+            `<a class="chip pending-chip" href="/sessions/${h.session_id}">` +
+            `${h.pending_count} TO REVIEW</a></div></div>`;
   }
   return `<div class="rs-card${card.now ? '' : ' idle'}">` +
          `<div class="rs-card-head"><span>SWITCH ${card.num}</span>` +

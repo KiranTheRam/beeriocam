@@ -97,7 +97,7 @@ function switchCard(card, o) {
   let body;
   if (card.now) {
     const h = card.now;
-    const race = Math.min(h.race_count + 1, h.races_target);
+    const race = Math.min(h.race_count + h.pending_count + 1, h.races_target);
     const status = h.done ? 'DONE ✓'
       : h.pending_count && h.race_count + h.pending_count >= h.races_target
         ? 'WAITING ON REVIEW' : `RACE ${race} OF ${h.races_target}`;
@@ -117,7 +117,8 @@ function switchCard(card, o) {
               `<div class="dash-players small">${heatPlayers(n)}</div></div>`;
     }
   } else {
-    const msg = card.suggest ? `FREE · ${esc(card.suggest.title)} could play here` : 'ALL DONE';
+    const msg = card.suggest ? `FREE · ${esc(card.suggest.title)} could play here`
+      : card.review?.length ? 'WAITING ON REVIEW' : 'ALL DONE';
     body = `<div class="dash-free">${msg}</div>`;
   }
   return `<div class="dash-card dash-switch${card.now ? '' : ' idle'}">` +
@@ -286,7 +287,12 @@ function apply(data) {
   renderSide(o);
 }
 
+// Two finishes can trigger overlapping live updates. An older response
+// arriving late must not roll back either Switch's standings.
+let pollNumber = 0;
+let lastAppliedPoll = 0;
 async function poll() {
+  const number = ++pollNumber;
   const pinned = document.body.dataset.pinned;
   const conn = document.getElementById('dashConn');
   try {
@@ -295,6 +301,8 @@ async function poll() {
     // A lost sign-in comes back as a redirect to the login page.
     if (!resp.ok || resp.redirected) throw new Error(`HTTP ${resp.status}`);
     const text = await resp.text();
+    if (number < lastAppliedPoll) return;
+    lastAppliedPoll = number;
     if (text !== _dLastJson) {
       apply(JSON.parse(text));
       _dLastJson = text;
@@ -302,6 +310,7 @@ async function poll() {
     conn.classList.remove('off');
     conn.textContent = 'LIVE';
   } catch (err) {
+    if (number < lastAppliedPoll) return;
     console.error(err);
     conn.classList.add('off');
     conn.textContent = 'OFFLINE';

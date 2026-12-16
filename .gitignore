@@ -20,6 +20,8 @@ capture_host/screenshots/
 capture_host/watcher.log
 capture_host/outbox.json
 capture_host/outbox.tmp
+capture_host/outbox-*.json
+capture_host/outbox-*.tmp
 
 # Capture host config, holds the capture token and API key
 capture_host/config.json

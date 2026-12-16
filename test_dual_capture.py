@@ -1,0 +1,110 @@
+"""Two synthetic HDMI feeds through OpenCV, the HTTP client and the app.
+
+Run from the repository root with pytest and both requirements files installed.
+"""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import threading
+
+import numpy as np
+from werkzeug.serving import make_server
+
+
+def panel(order):
+    """Stack coloured player rows with two white score columns per row."""
+    colors = {1: (0, 210, 255), 2: (255, 100, 0), 3: (0, 0, 255), 4: (130, 255, 0)}
+    frame = np.zeros((360, 640, 3), dtype=np.uint8)
+    for i, seat in enumerate(order):
+        y = 100 + 21 * i
+        frame[y:y+18, 190:450] = colors[seat]
+        for x in (350, 420):
+            frame[y+4:y+13, x:x+10] = 255
+    return frame
+
+
+def test_parallel_feeds_through_grand_final(tmp_path, monkeypatch):
+    root = Path(__file__).resolve().parent
+    for directory in ('beeriokart_pro', 'capture_host'):
+        monkeypatch.syspath_prepend(str(root / directory))
+
+    import app
+    from capture_flow import CaptureFlow, GLIMPSE_EVERY, PANEL_CLEAR_CHECKS
+    from detector import ScreenStabilityDetector
+    from flask_client import FlaskClient
+    from follow import SwitchFollower
+    from vision.color_reader import ColorReader
+
+    monkeypatch.setattr(app, 'DB_PATH', str(tmp_path / 'cup.db'))
+    monkeypatch.setattr(app, 'CAPTURES_DIR', str(tmp_path / 'frames'))
+    monkeypatch.setattr(app, 'TRACK_TEMPLATES_DIR', str(tmp_path / 'tracks'))
+    monkeypatch.setattr(app, 'CAPTURE_TOKEN_ENV', 'test-token')
+    monkeypatch.setattr(app, 'CF_ACCESS_TEAM_DOMAIN', '')
+    monkeypatch.setattr(app, 'AUTH_DEV_EMAIL', 'operator@example.org')
+    monkeypatch.setattr(app, 'ADMIN_EMAILS', {app.AUTH_DEV_EMAIL})
+    monkeypatch.setattr(app, '_watcher_seen', {})
+    app.init_db()
+    app.set_setting('auto_confirm', '1')
+    admin = app.app.test_client()
+    tid = admin.post('/tournaments', json={
+        'name': 'Cup', 'switches': 2, 'capture_switches': 2, 'races_per_heat': 2,
+        'groups': [[f'{letter}{i}' for i in range(1, 5)] for letter in 'ABCD']
+    }).get_json()['id']
+
+    server = make_server('127.0.0.1', 0, app.app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def watcher(number):
+        client = FlaskClient(f'http://127.0.0.1:{server.server_port}', 'test-token')
+        tournament = client.list_targets()[0]
+        flow = CaptureFlow(ColorReader(), client, None, ScreenStabilityDetector(),
+                           {}, save_captures=False, notify_sound=False)
+        flow.follower = SwitchFollower(client, tournament, number,
+                                       reader_factory=lambda m: ColorReader(players=m))
+        flow.follower.beat()
+        assert flow.follower.sync(flow)
+        return flow
+
+    def race(flow, order):
+        frame = panel(order)
+        for _ in range(8):
+            flow.on_frame(frame)
+        assert flow.last_race['state'] == 'confirmed'
+        flow.follower.beat()
+        # The old results panel lingers during the roster handoff.
+        for _ in range(8):
+            flow.on_frame(frame)
+        blank = np.zeros_like(frame)
+        for _ in range(GLIMPSE_EVERY * PANEL_CLEAR_CHECKS + 2):
+            flow.on_frame(blank)
+        return flow.last_race['places']['1st']
+
+    try:
+        one, two = watcher(1), watcher(2)
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            for left, right in [('A', 'B'), ('C', 'D')]:
+                for x, y in [('1234', '4321'), ('2134', '3421')]:
+                    first = workers.submit(race, one, list(map(int, x)))
+                    second = workers.submit(race, two, list(map(int, y)))
+                    assert (first.result(), second.result()) == (left + x[0], right + y[0])
+        assert one.session is two.session is None
+        overview = admin.get('/dashboard/data').get_json()['tournament']
+        assert overview['run_sheet']['action'] == 'advance'
+        assert [len(g['races']) for g in overview['groups']] == [2, 2, 2, 2]
+        assert len(list((tmp_path / 'frames').glob('*.jpg'))) == 8
+        assert admin.post(f'/tournaments/{tid}/advance', json={
+            'players': ['A1', 'B4', 'C1', 'D4']}).get_json()['success']
+        for flow in (one, two):
+            flow.follower.beat()
+            flow.follower.sync(flow)
+        assert two.session is None
+        assert one.session['title'] == 'GRAND FINAL'
+        assert race(one, [4, 3, 2, 1]) == 'D4'
+        assert race(one, [4, 1, 2, 3]) == 'D4'
+        assert admin.post(f'/tournaments/{tid}/complete', json={}).get_json()['success']
+        overview = admin.get('/dashboard/data').get_json()['tournament']
+        assert overview['champion'] == 'D4' and overview['races_done'] == 10
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()

@@ -87,8 +87,8 @@ python watch.py --list      # see the capture devices and their indices
 python watch.py             # start the watcher
 ```
 
-`watch.py` with no arguments auto-selects a device whose name contains
-"ShadowCast". If it picks the wrong camera, find the right index with
+`watch.py` with no arguments auto-selects a single device whose name contains
+"ShadowCast". If several match, choose one by index. Find the right index with
 `--list` and pass `--device N` (or `--name shadowcast`).
 
 The terminal walks through three screens:
@@ -133,6 +133,36 @@ need a hand-filled `config.json` (copy `config.json.example`).
   still shows everything.
 - The capture beep uses `canberra-gtk-play`, `paplay`, or `aplay`,
   whichever exists; without them it falls back to the terminal bell.
+
+## Running two Switches at once
+
+1. Create a tournament with **2 Switches** and **All with capture**.
+   Enter each group's players in controller order. The tournament ID is
+   the number in its URL, for example `42` in `/tournaments/42`.
+2. Connect one capture stick per console. On a shared computer, finish
+   first-time setup once, then run `python watch.py --list`. Check which
+   device shows each console before racing. USB indices and tournament
+   Switch numbers are separate.
+3. Start one watcher in each of two terminals. For example, if the
+   devices are 0 and 2 and the tournament is 42, run
+
+   ```
+   python watch.py --device 0 --tournament 42 --switch 1
+   python watch.py --device 2 --tournament 42 --switch 2
+   ```
+
+   On two computers, use the local device index on each. Both watchers
+   use the same app and capture token. Each must follow a different Switch.
+4. Check both **CAPTURE LIVE** badges and both P1–P4 rosters on the run
+   sheet. Each Switch can move to its next group while the other is
+   racing. Review links for previous groups stay on the run sheet.
+   Confirm results before advancing to the final. By default Switch 1
+   takes the final and Switch 2 waits.
+
+If a heat moves while results are queued, the app refuses a capture that
+no longer belongs to that Switch. The watcher saves the result and frame
+in an `outbox-*-conflict-*.json` file and reports its name. Check the
+session's results before entering a missing race by hand.
 
 ## Tournaments: following a Switch
 
@@ -301,16 +331,17 @@ work in both the dashboard and the preview window.
 ### When things go wrong mid-night
 
 - **The app is unreachable** (Wi-Fi drop, the app restarting): races
-  are not lost. Each one is written to `outbox.json` before it is sent
-  and retried with a growing wait until the app answers, across
-  watcher restarts too. The dashboard shows how many are waiting.
+  are written to a separate queue for each tournament and Switch
+  (for example `outbox-t42-switch2.json`) or fixed session. Restart with
+  the same selection to resume retries. The dashboard shows how many are waiting.
   Sending happens off the video loop, so a slow network never stalls
   the preview or the lap timing. A race is never posted twice, even
   when a reply is lost on the way back.
 - **The capture device drops out** (a bumped cable, the stick
   unplugged): the watcher says so and keeps trying to reopen it every
-  couple of seconds, finding it again even if it comes back under a
-  different device number. Nothing to restart.
+  couple of seconds. With identical sticks it waits for the original
+  device indices to return. If USB numbering changes, check both feeds
+  and restart with the correct `--device` values.
 - **A race read wrong**: press `u` within 15 minutes to take it back.
   A race still in the outbox is simply cancelled. After that, delete it
   on the session page as usual.

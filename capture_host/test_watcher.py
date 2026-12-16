@@ -8,9 +8,11 @@ dashboard rendered headless.
 """
 
 import asyncio
+import json
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -249,6 +251,74 @@ class FakeLink:
         self.cap = FakeCap(5)
         self.recovered = True
         return True
+
+
+def test_switch_outboxes_survive_independent_restarts():
+    from follow import SwitchFollower
+    from poster import outbox_path
+
+    app = FakeApp()
+    app.down = True
+    tournament = {"id": 7}
+    with tempfile.TemporaryDirectory() as tmp, patch(
+            "poster.OUTBOX_PATH", Path(tmp) / "outbox.json"):
+        paths = []
+        for n in (1, 2):
+            follow = {"tournament": tournament, "switch": n}
+            path = outbox_path(None, follow)
+            paths.append(path)
+            flow = make_flow(app, RacePoster(app, path, background=False))
+            flow.session = dict(NIGHT, id=10 + n)
+            flow.follower = SwitchFollower(app, tournament, n, target=flow.session)
+            flow._post(read(), FRAME)
+            assert flow.poster.pending == 1
+            assert outbox_path(flow.session, follow) == path
+        assert paths[0] != paths[1]
+        app.down = False
+        for n in (2, 1):
+            again = RacePoster(app, paths[n - 1], background=False)
+            entry, = again.outbox
+            assert entry["session_id"] == 10 + n
+            assert entry["fields"]["switch"] == n
+            assert entry["fields"]["tournament_id"] == 7
+            again.work_once()
+            assert not again.path.exists()
+        assert len(app.races) == 2
+
+
+def test_stale_heat_is_saved_for_review():
+    app = FakeApp()
+    with tempfile.TemporaryDirectory() as tmp, patch.object(
+            app, "post_capture", side_effect=CaptureClientError("moved", status=409)):
+        path = Path(tmp) / "outbox-t1-switch1.json"
+        poster = RacePoster(app, path, background=False)
+        key = poster.submit(42, {"places": PLACES}, tournament_id=1, switch=1)
+        assert not poster.outbox and not path.exists()
+        conflict, = Path(tmp).glob("*-conflict-*.json")
+        saved = json.loads(conflict.read_text())
+        assert saved["results"]["places"] == PLACES and saved["capture_id"] == key
+        assert conflict.name in poster.drain()[0][2]
+
+
+def test_identical_devices_never_fall_back_to_the_other_feed():
+    devices = ["Webcam", "ShadowCast", "ShadowCast"]
+    args = watch.build_parser().parse_args([])
+    try:
+        watch.resolve_device(args, devices)
+    except watch.WatcherError as exc:
+        assert "--device" in str(exc)
+    else:
+        raise AssertionError("automatically selected one of two identical devices")
+    args.device = 1
+    assert watch.resolve_device(args, devices) == (1, "ShadowCast")
+    link = watch.DeviceLink(FakeCap(0), 1, devices[1], 0, 1920, 1080, 30,
+                           devices=devices)
+    with patch.object(watch, "list_devices", side_effect=[devices[:2], devices]), \
+            patch.object(watch, "open_capture", return_value=FakeCap(5)) as opened:
+        assert not link.reopen()  # the surviving stick may now be at index 1
+        opened.assert_not_called()
+        assert link.reopen()
+        opened.assert_called_once_with(1, 0, 1920, 1080, 30)
 
 
 def test_lost_device_reconnects_instead_of_quitting():

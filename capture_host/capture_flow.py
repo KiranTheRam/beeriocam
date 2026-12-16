@@ -196,6 +196,16 @@ class CaptureFlow:
         (session None). Detector state and the post-panel hold carry
         over on purpose: a results panel still on screen from the heat
         that just ended must not post again under the new names."""
+        if self.session is not None and (
+                session is None or self.session["id"] != session["id"]):
+            # A failed lap fallback can leave partial splits and a frozen
+            # tooltip behind. They belong to the departing roster.
+            if self.lap_session is not None:
+                self.lap_session.clear()
+            self._race_track_crop = self._race_track_image = self._track_guess = None
+            if self.track_scanner is not None:
+                self.track_scanner.reset()
+            self.last_posted = None
         self.session = session
         self.number_map = number_map or {}
         self.character_map = character_map or {}
@@ -244,7 +254,14 @@ class CaptureFlow:
             # track tracking above keep running, so a race already
             # under way when a heat arrives is timed from its start,
             # but nothing is read and nothing posts.
-            self._fallback_deadline = None
+            # The previous panel can disappear while this Switch is
+            # idle. Otherwise the first panel after a break stays muted.
+            if self._panel_hold:
+                self._maybe_release_hold(frame)
+            if self._fallback_deadline is not None:
+                self.lap_session.clear()
+                self._race_track_crop = self._race_track_image = self._track_guess = None
+                self._fallback_deadline = None
             self.status = self._idle_status()
             return
         if self._claude_read is not None:
@@ -623,12 +640,18 @@ class CaptureFlow:
                          "review and it will be recognised from "
                          "then on.")
 
+        # Freeze the source alongside the session in the durable outbox.
+        # The follower may have changed heats by the time a retry lands.
+        source = {}
+        if self.follower is not None:
+            source = {"tournament_id": self.follower.tournament["id"],
+                      "switch": self.follower.switch}
         capture_id = self.poster.submit(
             self.session["id"], results, total_times=total_times,
             lap_times=lap_times, frame_jpeg=frame_b64,
             track_name=track_name, track_slug=track_slug,
             track_hint=track_hint, needs_review=needs_review,
-            review_note=review_note)
+            review_note=review_note, **source)
 
         self._race_track_crop = None
         self._race_track_image = None
@@ -730,6 +753,6 @@ class CaptureFlow:
     def _save(self, frame):
         SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
-        path = SCREENSHOT_DIR / f"capture_{stamp}.png"
+        path = SCREENSHOT_DIR / f"capture_{self.session['id']}_{stamp}.png"
         cv2.imwrite(str(path), frame)
         self.log(f"  saved frame: {path}")
