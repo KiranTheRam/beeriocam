@@ -1634,3 +1634,12 @@ def test_writes_push_a_change_event(client, monkeypatch):
 
 def test_events_needs_sign_in(client):
     assert client.get('/events').status_code in (302, 401, 403)
+
+
+def test_database_uses_wal(client):
+    conn = beerio.get_db()
+    try:
+        mode = conn.execute('PRAGMA journal_mode').fetchone()[0]
+    finally:
+        conn.close()
+    assert mode == 'wal'

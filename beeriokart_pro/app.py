@@ -214,7 +214,7 @@ def points_legend(max_place=None):
 def get_db(*, snapshot=False, write=False):
     """Use a single snapshot for multi-query live views. Reserve the writer
     before reading state that determines what a request will write."""
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     if write:
@@ -227,6 +227,10 @@ def get_db(*, snapshot=False, write=False):
 def init_db():
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     conn = get_db()
+    # WAL lets the dashboard and run sheet keep reading while a race is
+    # saved, instead of a write waiting on (or blocking) those polls.
+    # The setting is stored in the database file, so once is enough.
+    conn.execute('PRAGMA journal_mode = WAL')
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS sessions (
             id         INTEGER PRIMARY KEY AUTOINCREMENT,
