@@ -89,6 +89,10 @@ EXPECTED = {
     ],
 }
 TOLERANCE = 1.0
+# The race_start times above are when the chips appeared. The clock now
+# starts at GO!, about 3.8 s into the countdown, so a start may land up
+# to this much later than listed.
+START_WINDOW = 5.0
 
 
 def replay(path):
@@ -124,7 +128,9 @@ def main():
         for got, want in zip(events, expected):
             kind, player, t = got
             wkind, wplayer, wt = want
-            if (kind, player) != (wkind, wplayer) or abs(t - wt) > TOLERANCE:
+            late = START_WINDOW if kind == "race_start" else TOLERANCE
+            if (kind, player) != (wkind, wplayer) or not (
+                    wt - TOLERANCE <= t <= wt + late):
                 failures.append(f"{name}: got {got}, expected {want}")
         print(f"{name}: {frames} frames, {len(events)} events")
 

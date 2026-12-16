@@ -6,8 +6,10 @@
 // identity, so the on-screen pdot colours stay the bright originals.
 const CURVE_COLORS = ['#b78812', '#2b6bf3', '#e8442a', '#219a5c'];
 
-function fmtLapSecs(s) {
-  if (s < 60) return s.toFixed(1);
+// unit: true adds "s" to sub-minute times (tooltips, tables); axis
+// labels stay bare, the card header names the unit.
+function fmtLapSecs(s, unit = false) {
+  if (s < 60) return s.toFixed(1) + (unit ? 's' : '');
   const m = Math.floor(s / 60);
   return `${m}:${(s - m * 60).toFixed(1).padStart(4, '0')}`;
 }
@@ -120,7 +122,7 @@ function renderDrunkCurve(curve, order, compact = false, box = document.getEleme
     + races.map(r => `<tr><td>R${r} ${esc(byRace[r].track)}</td>`
         + series.map(s => {
             const p = s.points.find(p => p.race === r);
-            return `<td>${p ? fmtLapSecs(p.avg) : '-'}</td>`;
+            return `<td>${p ? fmtLapSecs(p.avg, true) : '-'}</td>`;
           }).join('') + '</tr>').join('')
     + '</tbody></table></div>');
 
@@ -148,7 +150,7 @@ function renderDrunkCurve(curve, order, compact = false, box = document.getEleme
     tip.innerHTML = `<div class="dc-tip-h">R${near} · ${esc(info.track)}</div>`
       + info.rows.map(row =>
           `<div class="dc-tip-row"><i style="background:${colorOf(row.player)}"></i>`
-          + `${esc(row.player)}<b>${fmtLapSecs(row.avg)}</b></div>`).join('');
+          + `${esc(row.player)}<b>${fmtLapSecs(row.avg, true)}</b></div>`).join('');
     tip.style.display = 'block';
     const px = X(near) * matrix.a + matrix.e - rect.left;
     tip.style.left = Math.min(Math.max(px, 70), rect.width - 70) + 'px';
