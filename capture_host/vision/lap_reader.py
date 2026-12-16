@@ -73,6 +73,14 @@ _TOTAL_SIZE_2P = (30, 35)
 FINISH_MATCH = 0.7
 FINISH_READS = 3
 
+# Pausing hides the lap chips just like the end of a race does. Chips
+# that vanish before anyone has finished are taken as a pause: the race
+# stays open, and when the chips come back the paused time is left out
+# of every lap, matching the game's own timer. A pause longer than this
+# (or chips that come back reading an earlier lap, i.e. a new race) is
+# treated as the race having ended after all.
+PAUSE_MAX_SECONDS = 600
+
 
 def _quadrant_player(x, y, width, height):
     """Chip position -> player number (P1 TL, P2 TR, P3 BL, P4 BR)."""
@@ -89,6 +97,11 @@ class LapReader:
         ("lap", player, t)      that player's lap counter ticked over
         ("finish", player, t)   that player crossed the line
         ("race_end", 0, t)      chips vanished
+        ("paused", 0, t)        chips vanished mid-race (pause menu)
+        ("resumed", 0, t)       chips back; paused time left out
+
+    Every t is race time: wall-clock minus any time spent paused, so
+    lap times computed from these events match the game's timer.
     """
 
     def __init__(self):
@@ -125,13 +138,41 @@ class LapReader:
         self._presence = 0     # consecutive reads agreeing on presence
         self._presence_mode = None
         self._tick = 0
+        self._paused_total = 0.0   # seconds paused in the current race
+        self._missing_since = None  # wall time chips first went missing
+        self._hidden_since = None   # wall time a pause began
+        self._back = 0              # consecutive reads with chips back
 
     # ── public ────────────────────────────────────────────────
     def update(self, frame, t):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         if not self.in_race:
             return self._idle(gray, t)
+        if self._hidden_since is not None:
+            return self._hidden(gray, t)
         return self._race(gray, t)
+
+    @property
+    def paused(self):
+        return self._hidden_since is not None
+
+    def end_race(self, t):
+        """The results were posted while the chips were hidden: the
+        race is over, not paused. Returns the race_end event (or
+        nothing if the reader was not in a paused race)."""
+        if not (self.in_race and self.paused):
+            return []
+        at = self._hidden_since
+        self._close()
+        return [("race_end", 0, at - self._paused_total)]
+
+    def _close(self):
+        self.in_race = False
+        self.chips = {}
+        self._presence = 0
+        self._hidden_since = None
+        self._missing_since = None
+        self._back = 0
 
     # ── discovery (idle) ──────────────────────────────────────
     def _idle(self, gray, t):
@@ -146,6 +187,11 @@ class LapReader:
             self._presence = 0
             self._presence_mode = mode
         self._presence += 1
+        if self._presence == 1:
+            # The chips appeared at most one sweep before this; the
+            # race clock starts from the first sighting, not from the
+            # confirming sweep a second later.
+            self._first_seen = t
         if self._presence < 2:  # two sweeps in a row -> real
             return []
 
@@ -160,13 +206,17 @@ class LapReader:
                           for x, y in found}
             self.final_lap = max(self.digits)
         self.in_race = True
+        self._paused_total = 0.0
+        self._hidden_since = None
+        self._missing_since = None
+        self._back = 0
         self._laps = {p: 1 for p in self.chips}
         self._pending = {}
         self._finished = set()
         self._finish_hits = {}
         self._presence = 0
         self._presence_mode = None
-        return [("race_start", 0, t)]
+        return [("race_start", 0, getattr(self, "_first_seen", t))]
 
     def _discover(self, gray):
         """Sweep for lap chips at both known scales; 4-player first."""
@@ -204,10 +254,7 @@ class LapReader:
         return best if best_score >= DIGIT_MATCH else 3
 
     # ── tracking (in race) ────────────────────────────────────
-    def _race(self, gray, t):
-        events = []
-
-        # Are the chips still there?
+    def _chips_visible(self, gray):
         fs = _FLAG_SIZE_2P if self.mode == "2p" else _FLAG_SIZE
         tmpl = self.flag_2p if self.mode == "2p" else self.flag
         scores = []
@@ -217,15 +264,57 @@ class LapReader:
                 continue
             scores.append(float(cv2.matchTemplate(
                 patch, tmpl, cv2.TM_CCOEFF_NORMED)[0][0]))
-        if not scores or max(scores) < FLAG_PRESENT:
+        return bool(scores) and max(scores) >= FLAG_PRESENT
+
+    def _hidden(self, gray, t):
+        """Paused: wait for the chips to come back."""
+        if t - self._hidden_since > PAUSE_MAX_SECONDS:
+            return self.end_race(t)
+        if not self._chips_visible(gray):
+            self._back = 0
+            return []
+        self._back += 1
+        if self._back < STABLE_READS:
+            return []
+        digits = {p: self._read_digit(gray, x, y)
+                  for p, (x, y) in self.chips.items()}
+        if any(d is not None and d < self._laps.get(p, 1)
+               for p, d in digits.items()):
+            # Lap counters went backwards: this is a new race, the old
+            # one ended when the chips vanished. End it; discovery
+            # starts the new one on the next sweeps.
+            return self.end_race(t)
+        self._paused_total += t - self._hidden_since
+        self._hidden_since = None
+        self._missing_since = None
+        self._back = 0
+        self._presence = 0
+        return [("resumed", 0, t - self._paused_total)]
+
+    def _race(self, gray, t):
+        events = []
+
+        # Are the chips still there?
+        if not self._chips_visible(gray):
+            if self._presence == 0:
+                self._missing_since = t
             self._presence += 1
             if self._presence >= STABLE_READS:
-                self.in_race = False
-                self.chips = {}
-                self._presence = 0
-                events.append(("race_end", 0, t))
+                at = self._missing_since
+                if self._finished >= set(self.chips):
+                    # Everyone crossed the line: chips vanishing now is
+                    # the race wrapping up. Anything less may be a
+                    # pause; a missed finish banner is settled when the
+                    # results post (end_race) or the next race starts.
+                    self._close()
+                    events.append(("race_end", 0, t - self._paused_total))
+                else:
+                    self._hidden_since = at
+                    self._back = 0
+                    events.append(("paused", 0, at - self._paused_total))
             return events
         self._presence = 0
+        self._missing_since = None
 
         for player, (x, y) in self.chips.items():
             digit = self._read_digit(gray, x, y)
@@ -237,7 +326,7 @@ class LapReader:
                 if count >= STABLE_READS and digit == self._laps[player] + 1:
                     self._laps[player] = digit
                     self._pending.pop(player, None)
-                    events.append(("lap", player, t))
+                    events.append(("lap", player, t - self._paused_total))
                     if digit > self.final_lap:
                         # A lap number past the believed total proves
                         # the "/N" read at race start was wrong (an
@@ -257,7 +346,8 @@ class LapReader:
                 self._finish_hits[player] = hits
                 if hits >= FINISH_READS:
                     self._finished.add(player)
-                    events.append(("finish", player, t))
+                    events.append(("finish", player,
+                                   t - self._paused_total))
             else:
                 self._finish_hits[player] = 0
         return events
@@ -308,7 +398,9 @@ class LapReader:
     def chips_fading(self):
         """True while the chips are mid-disappearance, the moment the
         post-race score bars start sliding in over the victory drive,
-        a beat before race_end fires."""
+        a beat before race_end fires, and while they stay hidden in
+        what looks like a pause (it may be a race end whose finish
+        banner was missed, so the results screen is still looked for)."""
         return self.in_race and self._presence > 0
 
 
@@ -355,6 +447,10 @@ class LapSession:
             prev = laps[-1] if laps else self.start
             return (f"P{player} finished - last lap {t - prev:.1f}s, "
                     f"total {t - self.start:.1f}s")
+        if kind == "paused":
+            return "paused - lap clock stopped"
+        if kind == "resumed":
+            return "resumed - paused time left out of the lap"
         if kind == "race_end":
             self.ended_at = t
             # A race that produced no timing at all (a spurious pair, or

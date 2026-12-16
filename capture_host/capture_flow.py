@@ -630,6 +630,12 @@ class CaptureFlow:
             track_hint=track_hint, needs_review=needs_review,
             review_note=review_note)
 
+        # Results came off the screen while the lap chips were hidden:
+        # that "pause" was the race ending (a finish banner went unseen).
+        if (self.lap_reader is not None
+                and getattr(self.lap_reader, "paused", False)):
+            self.lap_reader.end_race(time.monotonic())
+
         self._race_track_crop = None
         self._race_track_image = None
         self._track_guess = None

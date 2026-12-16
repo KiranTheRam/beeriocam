@@ -4126,13 +4126,13 @@ def _place_sort_key(place_str):
 
 
 def _fmt_secs(value):
-    """54.68 -> '54.7', 155.56 -> '2:35.6'. Falls back to str()."""
+    """54.68 -> '54.7s', 155.56 -> '2:35.6'. Falls back to str()."""
     try:
         seconds = float(value)
     except (TypeError, ValueError):
         return str(value)
     if seconds < 60:
-        return f'{seconds:.1f}'
+        return f'{seconds:.1f}s'
     minutes = int(seconds // 60)
     return f'{minutes}:{seconds - minutes * 60:04.1f}'
 
