@@ -73,6 +73,21 @@ _TOTAL_SIZE_2P = (30, 35)
 FINISH_MATCH = 0.7
 FINISH_READS = 3
 
+# The game's race timer starts at GO!, but the lap chips appear about
+# 3.8 s earlier, at the start of the 3-2-1 countdown. So once the chips
+# are found the clock waits for the GO! banner. It is matched by its
+# thick red outline only (go_banner_red.png, half resolution like the
+# FINISH! banner): measured on 4 starts of a 4-player YouTube prix, GO!
+# scores 0.88-0.94 on every background, sand included, and nothing
+# before it passes 0.29. If GO! is never seen (the watcher came in
+# mid-race, or a glitch), the start falls back to GO_AFTER_CHIPS after
+# the first sighting, or to the first sighting when a lap ticks over
+# first.
+GO_MATCH = 0.6
+GO_READS = 2
+GO_WAIT_SECONDS = 8.0
+GO_AFTER_CHIPS = 3.8
+
 # Pausing hides the lap chips just like the end of a race does. Chips
 # that vanish before anyone has finished are taken as a pause: the race
 # stays open, and when the chips come back the paused time is left out
@@ -93,7 +108,7 @@ class LapReader:
     """Feed frames with timestamps; emits lap/race events.
 
     Events are (kind, player, t) tuples:
-        ("race_start", 0, t)    chips appeared; t is the anchor
+        ("race_start", 0, t)    GO!: the race timer starts (chips found earlier)
         ("lap", player, t)      that player's lap counter ticked over
         ("finish", player, t)   that player crossed the line
         ("race_end", 0, t)      chips vanished
@@ -113,6 +128,9 @@ class LapReader:
                                   cv2.IMREAD_GRAYSCALE)
         self.finish_2p = cv2.imread(
             str(TEMPLATE_DIR / "finish_banner_2p.png"), cv2.IMREAD_GRAYSCALE)
+        go = cv2.imread(str(TEMPLATE_DIR / "go_banner_red.png"),
+                        cv2.IMREAD_GRAYSCALE)
+        self.go = None if go is None else (go > 127).astype(np.float32)
         self.digits = {}
         self.digits_2p = {}
         for path in TEMPLATE_DIR.glob("lap_digit_*.png"):
@@ -132,9 +150,9 @@ class LapReader:
         self.chips = {}        # player -> (x, y) of the flag
         self.in_race = False
         self._laps = {}        # player -> current lap digit
-        self._pending = {}     # player -> (candidate digit, count)
+        self._pending = {}     # player -> (candidate digit, count, first t)
         self._finished = set()
-        self._finish_hits = {}
+        self._finish_hits = {}  # player -> (consecutive hits, first t)
         self._presence = 0     # consecutive reads agreeing on presence
         self._presence_mode = None
         self._tick = 0
@@ -142,12 +160,17 @@ class LapReader:
         self._missing_since = None  # wall time chips first went missing
         self._hidden_since = None   # wall time a pause began
         self._back = 0              # consecutive reads with chips back
+        self._go_wait = None        # first chip sighting, while awaiting GO!
+        self._go_hits = 0
+        self._go_first = None
 
     # ── public ────────────────────────────────────────────────
     def update(self, frame, t):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         if not self.in_race:
             return self._idle(gray, t)
+        if self._go_wait is not None:
+            return self._await_go(frame, gray, t)
         if self._hidden_since is not None:
             return self._hidden(gray, t)
         return self._race(gray, t)
@@ -173,6 +196,7 @@ class LapReader:
         self._hidden_since = None
         self._missing_since = None
         self._back = 0
+        self._go_wait = None
 
     # ── discovery (idle) ──────────────────────────────────────
     def _idle(self, gray, t):
@@ -188,9 +212,6 @@ class LapReader:
             self._presence_mode = mode
         self._presence += 1
         if self._presence == 1:
-            # The chips appeared at most one sweep before this; the
-            # race clock starts from the first sighting, not from the
-            # confirming sweep a second later.
             self._first_seen = t
         if self._presence < 2:  # two sweeps in a row -> real
             return []
@@ -216,7 +237,64 @@ class LapReader:
         self._finish_hits = {}
         self._presence = 0
         self._presence_mode = None
-        return [("race_start", 0, getattr(self, "_first_seen", t))]
+        # race_start waits for GO! (see GO_MATCH).
+        self._go_wait = getattr(self, "_first_seen", t)
+        self._go_hits = 0
+        self._go_first = None
+        return []
+
+    # ── countdown (chips up, waiting for GO!) ─────────────────
+    def _await_go(self, frame, gray, t):
+        if self._go_seen(frame):
+            if self._go_hits == 0:
+                self._go_first = t
+            self._go_hits += 1
+            if self._go_hits >= GO_READS:
+                return self._start(self._go_first)
+            return []
+        self._go_hits = 0
+        if t - self._go_wait > GO_WAIT_SECONDS:
+            return self._start(self._go_wait + GO_AFTER_CHIPS)
+        # Track laps meanwhile: a lap ticking over means the race was
+        # already under way when the chips were found.
+        events = self._race(gray, t)
+        if any(kind in ("paused", "race_end") for kind, _, _ in events):
+            # Chips gone before GO!: a false sighting, not a race.
+            self._close()
+            self._go_wait = None
+            return []
+        if events:
+            start = self._go_wait
+            self._go_wait = None
+            return [("race_start", 0, start)] + events
+        return []
+
+    def _start(self, at):
+        self._go_wait = None
+        return [("race_start", 0, at)]
+
+    def _go_seen(self, frame):
+        if self.go is None:
+            return False
+        height, width = frame.shape[:2]
+        for player in self.chips:
+            if self.mode == "2p":
+                col = 0 if player == 1 else 1
+                half = frame[:, col * width // 2:(col + 1) * width // 2]
+                view = cv2.resize(half, (width // 6, height // 3))
+            else:
+                col, row = (player - 1) % 2, (player - 1) // 2
+                quad = frame[row * height // 2:(row + 1) * height // 2,
+                             col * width // 2:(col + 1) * width // 2]
+                view = cv2.resize(quad,
+                                  (quad.shape[1] // 2, quad.shape[0] // 2))
+            b, g, r = (view[..., i].astype(np.int16) for i in range(3))
+            red = ((r > 150) & (g < 110) & (b < 100)
+                   & (r - g > 80)).astype(np.float32)
+            score = cv2.matchTemplate(red, self.go, cv2.TM_CCOEFF_NORMED)
+            if float(score.max()) >= GO_MATCH:
+                return True
+        return False
 
     def _discover(self, gray):
         """Sweep for lap chips at both known scales; 4-player first."""
@@ -321,12 +399,18 @@ class LapReader:
             if digit is None or digit == self._laps.get(player):
                 self._pending.pop(player, None)
             else:
-                cand, count = self._pending.get(player, (None, 0))
-                count = count + 1 if cand == digit else 1
+                # Stamp with the first frame showing the new digit,
+                # not the frame that confirmed it STABLE_READS later.
+                cand, count, since = self._pending.get(player, (None, 0, t))
+                if cand == digit:
+                    count += 1
+                else:
+                    count, since = 1, t
                 if count >= STABLE_READS and digit == self._laps[player] + 1:
                     self._laps[player] = digit
                     self._pending.pop(player, None)
-                    events.append(("lap", player, t - self._paused_total))
+                    events.append(("lap", player,
+                                   since - self._paused_total))
                     if digit > self.final_lap:
                         # A lap number past the believed total proves
                         # the "/N" read at race start was wrong (an
@@ -335,21 +419,21 @@ class LapReader:
                         # final lap instead of disarming a lap early.
                         self.final_lap = digit
                 else:
-                    self._pending[player] = (digit, count)
+                    self._pending[player] = (digit, count, since)
 
             # On the final lap, watch that player's quadrant for the
             # FINISH! banner, the exact moment they cross the line.
             if (self._laps.get(player) == self.final_lap
                     and player not in self._finished
                     and self._see_finish(gray, player)):
-                hits = self._finish_hits.get(player, 0) + 1
-                self._finish_hits[player] = hits
-                if hits >= FINISH_READS:
+                hits, since = self._finish_hits.get(player, (0, t))
+                self._finish_hits[player] = (hits + 1, since)
+                if hits + 1 >= FINISH_READS:
                     self._finished.add(player)
                     events.append(("finish", player,
-                                   t - self._paused_total))
+                                   since - self._paused_total))
             else:
-                self._finish_hits[player] = 0
+                self._finish_hits.pop(player, None)
         return events
 
     def _see_finish(self, gray, player):
