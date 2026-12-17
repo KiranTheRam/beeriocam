@@ -104,8 +104,9 @@ SCREENSHOT_DIR = Path(__file__).resolve().parent / "screenshots"
 CAPTURE_NAMES = (
     "shadowcast", "genki", "elgato", "cam link", "game capture", "hd60",
     "4k60", "avermedia", "live gamer", "live streamer", "razer ripsaw",
-    "magewell", "usb capture", "hdmi", "capture", "usb video", "ms2109",
-    "ms2130", "macrosilicon", "uvc video", "hagibis", "ugreen", "evga xr1", "nzxt signal",
+    "magewell", "usb capture", "hdmi", "capture", "usb video", "usb3 video",
+    "ms2109", "ms2130", "macrosilicon", "guermok", "uvc video", "hagibis",
+    "ugreen", "evga xr1", "nzxt signal",
     "mirabox", "j5create", "startech", "epiphan", "blackmagic",
     "decklink", "intensity", "video grabber",
 )
@@ -114,6 +115,8 @@ WEBCAM_NAMES = (
     "ir camera", "virtual", "obs", "snap camera", "continuity", "iphone",
     "ipad", "desk view", "brio", "c920", "c922", "c930", "kiyo",
     "streamcam", "droidcam", "epoccam", "nvidia broadcast", "camo",
+    # Laptop cameras on Windows/Linux, e.g. "ACER QHD User Facing".
+    "user facing", "world facing",
 )
 DEFAULT_WIDTH = 1920
 DEFAULT_HEIGHT = 1080
