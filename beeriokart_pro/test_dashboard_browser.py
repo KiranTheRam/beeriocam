@@ -54,6 +54,14 @@ def test_concurrent_dashboard_updates(client, browser_page):
     assert page.locator('.watcher.offline .wheel').inner_text() == '2'
     assert page.locator('.race-count').all_text_contents() == [
         'Race 2 of 3', 'Race 2 of 3']
+    # A feed that drops says so on its own panel. Switch 2 never had one.
+    beerio._watcher_seen.clear()
+    page.evaluate('poll()')
+    assert page.locator('.race-count').all_text_contents() == [
+        'Capture offline', 'Race 2 of 3']
+    beerio._watcher_beat((tid, 1), a)
+    page.evaluate('poll()')
+    assert page.locator('.race-count.lost').count() == 0
     # Deliver both finishes in one poll, including a formatted lap time.
     for sid, label in ((a, 'A'), (b, 'B')):
         rid = capture(client, sid, {'1st': label + '3', '2nd': label + '2',
@@ -101,8 +109,10 @@ def test_grand_final_dashboard(client, browser_page):
     page.wait_for_selector('.starter')
     assert page.locator('.starter strong').all_text_contents() == final['players']
     assert '30 pts' in page.locator('.starter').first.inner_text()
-    assert page.locator('#heatResults tbody tr').count() == 4
-    assert 'Sunset Circuit' in page.locator('#heatResults').inner_text()
+    # The finalists have the screen to themselves.
+    assert page.locator('.finish').count() == 0
+    assert page.locator('#dashMain aside').is_hidden()
+    assert page.locator('#heatResults').is_hidden()
     rid = capture(client, sid, {'1st': 'Maya', '2nd': 'Alex', '3rd': 'Ishaan', '4th': 'Dylan'})
     page.evaluate('poll()')
     assert page.locator('.starter').count() == 4
@@ -125,13 +135,64 @@ def test_grand_final_dashboard(client, browser_page):
     assert page.locator('.podium h2').inner_text() == 'Maya'
     assert page.locator('.podium.celebrate .crown').count() == 1
     assert page.locator('aside tbody tr').count() == 4
-    assert page.locator('#heatResults tbody tr').count() == 4
+    assert page.locator('#heatResults').is_hidden()
+    assert page.locator('#watchers').is_hidden()
     page.emulate_media(reduced_motion='reduce')
     page.set_viewport_size({'width': 375, 'height': 812})
     page.reload()
     page.wait_for_selector('.podium')
     assert page.locator('.celebrate').count() == 0
+    assert page.locator('#heatResults tbody tr').count() == 4
+    assert page.locator('#heatResults').is_visible()
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+
+def test_final_ties_share_a_place(client, browser_page):
+    page, base = browser_page
+    tid = make_tournament(client, groups=[[{'name': n} for n in 'ABCD']],
+                          races=2).get_json()['id']
+    sid = tdata(client, tid)['final']['session_id']
+    for order in ('ABCD', 'ABDC'):
+        add_race(client, sid, list(order))
+    page.goto(f'{base}/tournaments/{tid}/dashboard')
+    page.wait_for_selector('aside .standing')
+    # A 30, B 24, then C and D level on 18 with no wins.
+    assert page.locator('aside .rank').all_text_contents() == ['1', '2', '3', '3']
+    assert client.post(f'/tournaments/{tid}/complete', json={}).get_json()['success']
+    page.evaluate('poll()')
+    assert page.locator('.step b').all_text_contents() == ['2', '1', '3']
+    assert page.locator('.podium p').inner_text().startswith('3rd')
+
+
+def test_long_names_break_between_words(client, browser_page):
+    page, base = browser_page
+    names = ['Bartholomew The Magnificent', 'Alexandria von Hohenzollern',
+             'Maximiliano', 'Christopher J']
+    tid = make_tournament(client, groups=[[{'name': n} for n in names]],
+                          races=2).get_json()['id']
+    add_race(client, tdata(client, tid)['final']['session_id'], names)
+    page.goto(f'{base}/tournaments/{tid}/dashboard')
+    page.wait_for_selector('.scorecard')
+    page.evaluate('document.fonts.ready')
+    for size in ({'width': 1920, 'height': 1080}, {'width': 1280, 'height': 720},
+                 {'width': 390, 'height': 844}):
+        page.set_viewport_size(size)
+        page.wait_for_timeout(200)
+        # Every word sits on one line, inside its column.
+        assert page.evaluate("""() => {
+          const bad = [];
+          for (const el of document.querySelectorAll('thead th:not(:first-child), .standing strong')) {
+            const text = el.firstChild, box = el.getBoundingClientRect();
+            for (const word of text.data.matchAll(/\\S+/g)) {
+              const range = document.createRange();
+              range.setStart(text, word.index);
+              range.setEnd(text, word.index + word[0].length);
+              const lines = range.getClientRects();
+              if (lines.length > 1 || lines[0].right > box.right + 1) bad.push(word[0]);
+            }
+          }
+          return bad;
+        }""") == []
 
 
 def test_every_race_fits_on_desktop(client, browser_page):
@@ -159,7 +220,7 @@ def test_every_race_fits_on_desktop(client, browser_page):
             page.wait_for_function("""() => {
               const panels = document.querySelectorAll(
                 'html, .lane, aside, .podium, .standings, .standing, .scorecard th, .scorecard td');
-              return Array.from(panels).every(el =>
+              return Array.from(panels).filter(el => el.checkVisibility()).every(el =>
                 el.clientHeight > 0 && el.scrollWidth <= el.clientWidth + 1 &&
                 el.scrollHeight <= el.clientHeight + 1);
             }""", timeout=2500)
