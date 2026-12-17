@@ -162,8 +162,9 @@ need a hand-filled `config.json` (copy `config.json.example`).
 4. Check both **CAPTURE LIVE** badges and both P1–P4 rosters on the run
    sheet. Each Switch can move to its next group while the other is
    racing. Review links for previous groups stay on the run sheet.
-   Confirm results before advancing to the final. By default Switch 1
-   takes the final and Switch 2 waits.
+   Confirm results before advancing to the final. Choose the Switch and
+   race count in the advance dialog. The selected Switch's watcher picks
+   up the final roster automatically and the other waits.
 
 If a heat moves while results are queued, the app refuses a capture that
 no longer belongs to that Switch. The watcher saves the result and frame

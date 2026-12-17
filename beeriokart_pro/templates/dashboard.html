@@ -21,8 +21,9 @@
     </header>
     <main id="dashMain" hidden></main>
     <footer id="dashFoot" hidden>
+      <div id="watchers" aria-label="Watcher health" role="status"></div>
       <div id="dashFast"></div>
-      <div id="dashProgress"></div>
+      <div id="dashProgress"><span></span><div><i></i></div></div>
       <button id="history" type="button" aria-haspopup="dialog">Race history <span aria-hidden="true">↗</span></button>
     </footer>
     <div class="dash-empty" id="dashEmpty">
@@ -39,7 +40,6 @@
   </dialog>
 
   <script src="{{ url_for('static', filename='js/live.js') }}"></script>
-  <script src="{{ url_for('static', filename='js/drunk_curve.js') }}"></script>
   <script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
 </body>
 </html>

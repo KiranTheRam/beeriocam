@@ -2,7 +2,6 @@
 const POLL_MS = 5000;
 let _dLastJson = null;
 let tournament = null;
-const connectedHeats = new Set();
 const byId = id => document.getElementById(id);
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -46,15 +45,20 @@ function racePips(block) {
     } else {
       const review = pending > 0;
       if (review) pending--;
-      html += `<span class="pip ${review ? 'pending' : ''}">${i}</span>`;
+      const current = i === block.race_count + block.pending_count + 1;
+      html += `<span class="pip ${review ? 'pending' : current ? 'current' : ''}">${i}</span>`;
     }
   }
   return `<div class="pips">${html}</div>`;
 }
 
+function raceWinner(race) {
+  return race.places.find(p => parseInt(p.place, 10) === 1 && !p.dq);
+}
+
 function banner(race, block) {
   if (!race) return '';
-  const winner = race.places.find(p => parseInt(p.place, 10) === 1 && !p.dq);
+  const winner = raceWinner(race);
   const label = race.session_id === block.session_id ? '' : race.heat + ' · ';
   const art = race.has_art ? `<img alt="" src="${esc(race.image_url)}">` : '';
   return `<button class="finish" data-race="${race.id}" aria-haspopup="dialog">
@@ -65,7 +69,7 @@ function banner(race, block) {
 
 // Rank, tiebreaks and wildcard selection come from the tournament planner.
 // Only confirmed competitors may be inside the cut. Exact ties stay open.
-function standings(block, o) {
+function groupStandings(block, o) {
   const ranked = rows(block);
   const slots = block.advance_slots || 0;
   const cut = ranked[slots - 1];
@@ -89,9 +93,6 @@ function standings(block, o) {
           const gap = cut.points - r.points;
           note = gap ? `${gap} pt${gap === 1 ? '' : 's'} back` : 'Behind on wins';
         }
-      } else if (scored && !i && !slots) {
-        const tied = tie(r, block.standings[1]);
-        note = tied ? 'Tie' : 'Leader'; style = tied ? 'tied' : 'through';
       }
       return `<div class="standing ${style}" data-player="${esc(r.player)}">
         <span class="rank">${scored ? i + 1 : '–'}</span>${seat(block, r.player)}
@@ -103,16 +104,11 @@ function standings(block, o) {
 
 function laneHeader(card, block, final = false) {
   const played = block.race_count + block.pending_count;
-  // Only flag a lost feed after seeing this heat connected. A new group
-  // can take a heartbeat or two to acquire the previous group's watcher.
-  if (block.watcher) connectedHeats.add(block.session_id);
-  const lost = card.capture && !block.watcher && played < block.races_target &&
-               connectedHeats.has(block.session_id);
   const status = block.done ? 'Finished' : played >= block.races_target ? 'In review'
     : `Race ${played + 1} of ${block.races_target}`;
   return `<header class="lane-head"><h2>Switch ${card.num}</h2>
     <strong>${final ? 'Grand Final' : 'Group ' + esc(block.label)}</strong>
-    <span class="race-count${lost ? ' down' : ''}">${lost ? 'Capture offline' : status}</span>
+    <span class="race-count">${status}</span>
     ${racePips(block)}</header>`;
 }
 
@@ -124,13 +120,91 @@ function groupLane(o, card, result) {
   const next = card.next[0];
   const roster = next ? `<div class="up-next"><span class="eyebrow">Up next · ${esc(next.title)}</span>
     <div>${next.players.map(p => `<span>${seat(next,p)}${esc(p)}</span>`).join('')}</div></div>` : '';
-  return laneHeader(card, block) + banner(result, block) + standings(block, o) + roster;
+  return laneHeader(card, block) + banner(result, block) + groupStandings(block, o) + roster;
 }
 
-function curveMarkup(block) {
-  if (!block.drunk_curve.some(s => s.points.length > 1)) return '';
-  return `<section class="curve"><h2>Drunk curve</h2><p>Average lap time · seconds</p>
-    <div class="dc-chart"></div><div class="dc-legend"></div></section>`;
+// Show the host's actual picks in controller order, including any tiebreak overrides.
+function startingGrid(o) {
+  return `<section class="grid-list"><h2>Starting grid</h2>
+    ${o.final.players.map(name => {
+      const group = o.groups.find(g => g.players.includes(name));
+      const score = group?.standings.find(r => r.player === name);
+      return `<div class="starter">${seat(o.final, name)}<strong>${esc(name)}</strong>
+        ${group ? `<span>Group ${esc(group.label)}</span>` : ''}
+        ${score ? `<b>${score.points} pts · ${winCount(score)}</b>` : ''}</div>`;
+    }).join('')}
+    <p>Everyone starts the final on zero points.</p></section>`;
+}
+
+function winCount(row) {
+  return `${row.wins} win${row.wins === 1 ? '' : 's'}`;
+}
+
+function raceLog(races, title) {
+  if (!races.length) return '';
+  return `<section class="race-log"><h2>${title}</h2>
+    ${races.map(race => {
+      const winner = raceWinner(race);
+      const stage = race.heat === 'GRAND FINAL' ? 'Final' : race.heat;
+      return `<button class="log-entry" data-race="${race.id}" aria-haspopup="dialog">
+        <span class="eyebrow">${esc(stage)} · R${race.race_num}</span>
+        <span>${esc(race.track)}</span><strong>${winner ? esc(winner.player) : 'Results'}</strong>
+        <span aria-hidden="true">↗</span></button>`;
+    }).join('')}</section>`;
+}
+
+function finalBoard(block) {
+  const [leader, second] = block.standings;
+  const sharesLead = row => row && row.points === leader.points && row.wins === leader.wins;
+  const tiedLead = sharesLead(second);
+  return `<section class="standings" data-session="${block.session_id}">
+    <h2>Championship standings</h2>
+    <p>${block.race_count} of ${block.races_target} final races scored</p>
+    ${rows(block).map((row, i) => {
+      const scored = i < block.standings.length;
+      const gap = scored ? leader.points - row.points : 0;
+      const tied = scored && tiedLead && sharesLead(row);
+      const status = !scored ? 'Unscored' : tied ? 'Tied for lead' : !i ? 'Leader'
+        : gap ? `${gap} pt${gap === 1 ? '' : 's'} back` : 'Behind on wins';
+      const width = leader?.points ? 100 * row.points / leader.points : 0;
+      return `<div class="standing ${tied ? 'tied' : scored && !i ? 'through' : ''}" data-player="${esc(row.player)}">
+        <span class="rank">${scored ? (tied ? 1 : i+1) : '–'}</span>
+        <div class="driver"><strong>${esc(row.player)}</strong>
+          <span>${status} · ${winCount(row)}</span></div>
+        ${seat(block, row.player)}
+        <b>${row.points}<small> pts</small></b>
+        <i style="width:${width}%"></i>
+      </div>`;
+    }).join('')}</section>`;
+}
+
+function renderFinal(main, o, previous) {
+  const final = o.final;
+  const lane = main.firstElementChild;
+  lane.dataset.switch = final.switch;
+  const side = main.querySelector('aside');
+  const result = latest([final]);
+  const recent = heats(o).flatMap(b => b.races)
+    .sort((a, b) => b.order_key.localeCompare(a.order_key));
+  let left, right;
+  if (o.status === 'complete') {
+    left = podium(o);
+    right = raceLog(final.races.slice().reverse(), 'Final race winners');
+  } else {
+    left = laneHeader(o.run_sheet.switches[0], final, true);
+    if (!result) {
+      left += startingGrid(o);
+      right = raceLog(recent.slice(0, 6), 'Latest heat winners') ||
+        `<section class="format"><h2>Grand Final</h2><strong>${final.races_target} races</strong>
+          <p>Most points wins the title. Race wins break a points tie.</p></section>`;
+    } else {
+      left += banner(result, final) +
+        raceLog(recent.filter(r => r.id !== result.id).slice(0, 3), 'Previous winners');
+      right = finalBoard(final);
+    }
+  }
+  updateLane(lane, left, result, previous);
+  updateLane(side, right, result, previous);
 }
 
 function resultList(race) {
@@ -142,7 +216,14 @@ function podium(o) {
   const finalists = rows(o.final);
   const sorted = [...finalists.filter(p => p.player === o.champion),
                   ...finalists.filter(p => p.player !== o.champion)];
-  return `<div class="podium"><span class="eyebrow">Tournament champion</span>
+  return `<div class="podium">
+    <svg class="crown" viewBox="0 0 100 68" aria-hidden="true">
+      <path fill="#ffca22" d="M4 14 28 31 50 3 72 31 96 14 85 56H15Z"/>
+      <path fill="#ffed94" d="M4 14 28 31 15 56ZM50 3 63 56H37ZM96 14 85 56 72 31Z"/>
+      <path fill="#ed9323" d="M15 59H85V67H15Z"/>
+      <path fill="#ae483b" d="M50 27 56 36 50 45 44 36Z"/>
+    </svg>
+    <span class="eyebrow">Tournament champion</span>
     <h2>${esc(o.champion)}</h2>
     <div class="steps">${[1,0,2].map(i => {
       const r = sorted[i];
@@ -165,7 +246,13 @@ function updateLane(el, html, race, previous) {
   if (focus?.dataset.race) {
     el.querySelector(`.${focus.classList[0]}[data-race="${focus.dataset.race}"]`)?.focus({preventScroll: true});
   }
-  if (!previous || !race || reduceMotion.matches) return;
+  if (reduceMotion.matches) return;
+  const champion = el.querySelector('.podium');
+  if (champion) {
+    confetti(champion, 100);
+    return;
+  }
+  if (!previous || !race) return;
   const before = heats(previous).find(b => b.session_id === race.session_id);
   if (before?.races.some(r => r.order_key >= race.order_key)) return;
   const board = el.querySelector('.standings');
@@ -178,15 +265,19 @@ function updateLane(el, html, race, previous) {
     }
   }
   const finish = el.querySelector('.finish');
-  if (!finish || !race.places.some(p => parseInt(p.place, 10) === 1 && !p.dq)) return;
+  if (finish && raceWinner(race)) confetti(finish, 24);
+}
+
+function confetti(finish, count) {
   finish.classList.add('celebrate');
-  for (let i = 0; i < 24; i++) {
+  const distance = finish.clientHeight + 20;
+  for (let i = 0; i < count; i++) {
     const piece = document.createElement('i');
     finish.appendChild(piece);
     piece.style.left = `${(i * 37) % 100}%`;
     const fall = piece.animate([{transform: 'translateY(-15px)'}, {
-      transform: `translate(24px, ${finish.clientHeight + 20}px) rotate(450deg)`}],
-      {duration: 950 + i * 32, delay: (i * 73) % 450});
+      transform: `translate(${(i % 7 - 3) * 22}px, ${distance}px) rotate(600deg)`}],
+      {duration: 950 + i * 32, delay: (i * 73) % (count * 20)});
     fall.onfinish = () => piece.remove();
   }
 }
@@ -202,7 +293,6 @@ function renderMain(o, previous) {
   const mode = final ? o.status : 'group';
   main.dataset.mode = mode;
   main.dataset.count = final ? 1 : cards.length;
-  main.classList.remove('solo');
   const layout = `${o.id}-${mode}-${recap}-${cards.map(c => c.num).join('-')}`;
   if (layout !== main.dataset.layout) {
     main.dataset.layout = layout;
@@ -212,27 +302,28 @@ function renderMain(o, previous) {
   if (!final) {
     cards.forEach((card,i) => {
       const last = latest(recap ? [card.now] : o.groups.filter(b => b.switch === card.num));
-      const html = recap ? laneHeader(card, card.now) + banner(last, card.now) + standings(card.now, o)
+      const html = recap ? laneHeader(card, card.now) + banner(last, card.now) + groupStandings(card.now, o)
                          : groupLane(o, card, last);
       updateLane(main.children[i], html, last, previous);
     });
     return;
   }
-  main.firstElementChild.dataset.switch = final.switch;
-  const result = latest([final]);
-  const complete = o.status === 'complete';
-  const html = complete ? podium(o) :
-    laneHeader(cards[0], final, true) + banner(result, final) + standings(final, o);
-  updateLane(main.firstElementChild, html, result, previous);
-  const side = main.querySelector('aside');
-  side.innerHTML = curveMarkup(final) || (result ?
-    `<div class="last-result"><h2>Race ${result.race_num} results</h2>${resultList(result)}</div>` : '');
-  side.hidden = !side.innerHTML;
-  main.classList.toggle('solo', side.hidden);
-  renderDrunkCurve(final.drunk_curve, final.players, false, side.querySelector('.curve'));
+  renderFinal(main, o, previous);
+}
+
+function renderWatchers(watchers) {
+  const panel = byId('watchers');
+  const html = '<span class="eyebrow">Watchers</span>' + watchers.map(w =>
+    `<span class="watcher ${w.state}" aria-label="Switch ${w.switch} watcher ${w.state}">
+      <span class="wheel">${w.switch}</span>${w.state}</span>`).join('');
+  if (panel._markup !== html) {
+    panel.innerHTML = html;
+    panel._markup = html;
+  }
 }
 
 function renderFoot(o) {
+  renderWatchers(o.watchers);
   const fl = o.fastest_lap;
   const fast = byId('dashFast');
   const changed = fl && tournament?.id === o.id && tournament.fastest_lap &&
@@ -240,8 +331,9 @@ function renderFoot(o) {
   fast.innerHTML = fl ? `<span class="eyebrow">${fl.all_time ? '★ Track record' : 'Fastest lap'}</span>
     <b>${esc(fl.time)}</b><strong>${esc(fl.player)}</strong><span>${esc(fl.track)}</span>` : '';
   if (changed && !reduceMotion.matches) fast.animate([{background:'#61471e'}, {background:'transparent'}], 2200);
-  byId('dashProgress').innerHTML = `<span>${o.races_done} / ${o.races_total} races</span>
-    <div><i style="width:${Math.min(100,o.races_done / o.races_total * 100)}%"></i></div>`;
+  const progress = byId('dashProgress');
+  progress.querySelector('span').textContent = `${o.races_done} / ${o.races_total} races`;
+  progress.querySelector('i').style.width = `${Math.min(100, o.races_done / o.races_total * 100)}%`;
   byId('history').hidden = !o.last_race;
 }
 
@@ -253,8 +345,7 @@ function showRace(id) {
   byId('dashRace').innerHTML = heats(tournament).flatMap(b => b.races).map(r =>
     `<option value="${r.id}" ${r.id === id ? 'selected' : ''}>${esc(r.heat)} · R${r.race_num} · ${esc(r.track)}</option>`).join('');
   const detail = byId('raceDetail');
-  detail.innerHTML = `<div class="last-result"><h2>${esc(race.track)}</h2>${resultList(race)}</div>` + curveMarkup(block);
-  renderDrunkCurve(block.drunk_curve, block.players, true, detail.querySelector('.curve'));
+  detail.innerHTML = `<div class="last-result"><h2>${esc(race.track)}</h2>${resultList(race)}</div>`;
   if (!dialog.open) dialog.showModal();
 }
 
@@ -262,10 +353,7 @@ function apply(data) {
   const o = data.tournament;
   const previous = tournament?.id === o?.id ? tournament : null;
   const dialog = byId('raceDialog');
-  if (!previous) {
-    connectedHeats.clear();
-    dialog.close();
-  }
+  if (!previous) dialog.close();
   byId('dashEmpty').hidden = !!o;
   byId('dashMain').hidden = byId('dashFoot').hidden = !o;
   if (!o) {
@@ -311,11 +399,13 @@ async function poll() {
       apply(JSON.parse(text));
       _dLastJson = text;
     }
+    byId('watchers').hidden = false;
     conn.classList.remove('off');
     conn.textContent = 'LIVE';
   } catch (err) {
     if (number < lastAppliedPoll) return;
     console.error(err);
+    byId('watchers').hidden = true;
     conn.classList.add('off');
     conn.textContent = 'OFFLINE';
   }

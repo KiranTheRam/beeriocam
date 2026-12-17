@@ -10,14 +10,10 @@ from test_app import (add_race, beerio, capture, client, confirm, login,
                       make_tournament, named_groups, tdata)
 
 
-def test_concurrent_dashboard_updates(client):
+@pytest.fixture()
+def browser_page(client):
     playwright = pytest.importorskip('playwright.sync_api')
     login(client)
-    tid = make_tournament(client, groups=named_groups(4, 4, 4, 4),
-                          races=3, switches=2, capture_switches=2).get_json()['id']
-    a, b = [g['session_id'] for g in tdata(client, tid)['groups'][:2]]
-    add_race(client, a, ['A1', 'A2', 'A3', 'A4'])
-    add_race(client, b, ['B1', 'B2', 'B3', 'B4'])
     token = client.environ_base['HTTP_CF_ACCESS_JWT_ASSERTION']
     errors = []
     with playwright.sync_playwright() as pw:
@@ -29,42 +25,139 @@ def test_concurrent_dashboard_updates(client):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            url = f'http://127.0.0.1:{server.server_port}/tournaments/{tid}/dashboard'
-            page.goto(url)
-            page.wait_for_selector('.finish')
-            assert page.locator('.celebrate').count() == 0
-            beerio._watcher_beat((tid, 1), a)
-            page.evaluate('poll()')
-            beerio._watcher_beat((tid, 1), None)
-            page.evaluate('poll()')
-            assert page.locator('.race-count').all_text_contents() == [
-                'Capture offline', 'Race 2 of 3']
-            # Deliver both finishes in one poll, including a formatted lap time.
-            for sid, label in ((a, 'A'), (b, 'B')):
-                rid = capture(client, sid, {'1st': label + '3', '2nd': label + '2',
-                                            '3rd': label + '4', '4th': label + '1'},
-                              laps={label + '3': [63.5]})
-                confirm(client, sid, rid)
-            page.evaluate('poll()')
-            assert page.locator('#dashConn').inner_text() == 'LIVE'
-            assert page.locator('#dashFast b').inner_text() == '1:03.5'
-            assert page.locator('.celebrate strong').all_text_contents() == ['A3', 'B3']
-            assert page.locator('.standing .up').count() >= 2
-            page.locator('.finish').first.click()
-            pinned = page.locator('#dashRace').input_value()
-
-            # Advancing one console must leave the other and history intact.
-            page.evaluate("window.other = document.querySelectorAll('.finish')[1]")
-            add_race(client, a, ['A2', 'A3', 'A1', 'A4'])
-            page.evaluate('poll()')
-            assert page.evaluate("window.other === document.querySelectorAll('.finish')[1]")
-            assert page.locator('#dashRace').input_value() == pinned
-            page.locator('#closeHistory').click()
-            assert page.locator('.lane-head strong').all_text_contents() == ['Group C', 'Group B']
-            assert 'GROUP A' in page.locator('.finish').first.text_content()
+            yield page, f'http://127.0.0.1:{server.server_port}'
             assert not errors
         finally:
             browser.close()
             server.shutdown()
             thread.join()
             server.server_close()
+
+
+def test_concurrent_dashboard_updates(client, browser_page):
+    page, base = browser_page
+    tid = make_tournament(client, groups=named_groups(4, 4, 4, 4),
+                          races=3, switches=2, capture_switches=2).get_json()['id']
+    a, b = [g['session_id'] for g in tdata(client, tid)['groups'][:2]]
+    add_race(client, a, ['A1', 'A2', 'A3', 'A4'])
+    add_race(client, b, ['B1', 'B2', 'B3', 'B4'])
+    url = f'{base}/tournaments/{tid}/dashboard'
+    page.goto(url)
+    page.wait_for_selector('.finish')
+    assert page.locator('.celebrate').count() == 0
+    beerio._watcher_beat((tid, 1), a)
+    page.evaluate('poll()')
+    assert page.locator('.watcher.active .wheel').inner_text() == '1'
+    beerio._watcher_beat((tid, 1), None)
+    page.evaluate('poll()')
+    assert page.locator('.watcher.standby .wheel').inner_text() == '1'
+    assert page.locator('.watcher.offline .wheel').inner_text() == '2'
+    assert page.locator('.race-count').all_text_contents() == [
+        'Race 2 of 3', 'Race 2 of 3']
+    # Deliver both finishes in one poll, including a formatted lap time.
+    for sid, label in ((a, 'A'), (b, 'B')):
+        rid = capture(client, sid, {'1st': label + '3', '2nd': label + '2',
+                                    '3rd': label + '4', '4th': label + '1'},
+                      laps={label + '3': [63.5]})
+        confirm(client, sid, rid)
+    page.evaluate('poll()')
+    assert page.locator('#dashConn').inner_text() == 'LIVE'
+    assert page.locator('#dashFast b').inner_text() == '1:03.5'
+    assert page.locator('.celebrate strong').all_text_contents() == ['A3', 'B3']
+    assert page.locator('.standing .up').count() >= 2
+    page.locator('.finish').first.click()
+    pinned = page.locator('#dashRace').input_value()
+
+    # Advancing one console must leave the other and history intact.
+    page.evaluate("window.other = document.querySelectorAll('.finish')[1]")
+    add_race(client, a, ['A2', 'A3', 'A1', 'A4'])
+    page.evaluate('poll()')
+    assert page.evaluate("window.other === document.querySelectorAll('.finish')[1]")
+    assert page.locator('#dashRace').input_value() == pinned
+    page.locator('#closeHistory').click()
+    assert page.locator('.lane-head strong').all_text_contents() == ['Group C', 'Group B']
+    assert 'GROUP A' in page.locator('.finish').first.text_content()
+
+
+def test_grand_final_dashboard(client, browser_page):
+    page, base = browser_page
+    tid = make_tournament(client, name='Friday Night Cup', final_races=3).get_json()['id']
+    a, b = [g['session_id'] for g in tdata(client, tid)['groups']]
+    for track in ['Riverside Park', 'Sunset Circuit']:
+        add_race(client, a, ['Maya', 'Ishaan', 'Chris', 'Sam'], track)
+        add_race(client, b, ['Dylan', 'Alex', 'Jordan'], track)
+    url = f'{base}/tournaments/{tid}'
+    page.goto(url)
+    page.evaluate('openAdvanceModal()')
+    page.select_option('#advanceSwitch', '2')
+    assert page.input_value('#advanceRaces') == '3'
+    page.select_option('#advanceRaces', '4')
+    page.click('#advanceBtn')
+    page.wait_for_selector('#advanceModal', state='hidden')
+    final = tdata(client, tid)['final']
+    assert final['switch'] == 2 and final['races_target'] == 4
+    sid = final['session_id']
+    page.goto(f'{url}/dashboard')
+    page.wait_for_selector('.starter')
+    assert page.locator('.starter strong').all_text_contents() == final['players']
+    assert '30 pts' in page.locator('.starter').first.inner_text()
+    assert page.locator('.log-entry').count() == 4
+    page.locator('.log-entry').first.click()
+    assert page.locator('#raceDetail h2').inner_text().lower() == 'sunset circuit'
+    page.click('#closeHistory')
+    rid = capture(client, sid, {'1st': 'Maya', '2nd': 'Alex', '3rd': 'Ishaan', '4th': 'Dylan'})
+    page.evaluate('poll()')
+    assert page.locator('.starter').count() == 4
+    confirm(client, sid, rid, 'Summit Pass')
+    page.evaluate('poll()')
+    assert page.locator('.standings').count() == 1
+    assert page.locator('.standing').count() == 4
+    assert page.locator('#dashMain').locator('.starter, .placings, .curve').count() == 0
+    add_race(client, sid, ['Dylan', 'Maya', 'Alex', 'Ishaan'], 'Harbor Loop')
+    page.evaluate('poll()')
+    assert page.locator('.finish strong').inner_text() == 'Dylan'
+    assert page.locator('aside .through strong').inner_text() == 'Maya'
+    assert page.locator('.lane-head h2').inner_text().lower() == 'switch 2'
+    add_race(client, sid, ['Maya', 'Dylan', 'Alex', 'Ishaan'], 'Mountain Road')
+    add_race(client, sid, ['Maya', 'Dylan', 'Alex', 'Ishaan'], 'Final Stretch')
+    assert client.post(f'/tournaments/{tid}/complete', json={}).get_json()['success']
+    page.evaluate('poll()')
+    assert page.locator('.podium h2').inner_text() == 'Maya'
+    assert page.locator('.podium.celebrate .crown').count() == 1
+    assert page.locator('.log-entry').count() == 4
+    page.emulate_media(reduced_motion='reduce')
+    page.set_viewport_size({'width': 375, 'height': 812})
+    page.reload()
+    page.wait_for_selector('.podium')
+    assert page.locator('.celebrate').count() == 0
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+
+def test_tournament_race_settings(client, browser_page):
+    page, base = browser_page
+    page.goto(base)
+    page.evaluate("openNewTournamentModal('rotation')")
+    assert page.locator('#finalRacesGroup').is_hidden()
+    page.wait_for_selector('#tournamentNameInput:focus')
+    page.evaluate("setTournamentMode('tournament')")
+    page.fill('#tournamentNameInput', 'Sunday Cup')
+    page.select_option('#tournamentRacesSelect', '2')
+    page.select_option('#tournamentFinalRaces', '6')
+    page.evaluate('addTournamentPlayerInput()')
+    for i in range(5):
+        page.locator('.t-player-name').nth(i).fill(f'Guest {i}')
+    assert page.evaluate('currentTournamentNames().length') == 5
+    page.wait_for_selector('.plan-total:has-text("10 races")', timeout=5000)
+    page.click('#drawControls button')
+    page.wait_for_selector('.draw-col:nth-child(2)')
+    page.click('#createTournamentBtn')
+    page.wait_for_url('**/tournaments/*')
+    tid = int(page.url.split('/')[-1])
+    page.evaluate('openEditTournamentModal()')
+    assert page.input_value('#editTournamentRaces') == '2'
+    assert page.input_value('#editFinalRaces') == '6'
+    page.select_option('#editFinalRaces', '4')
+    page.click('#editTournamentBtn')
+    page.wait_for_selector('#editTournamentModal', state='hidden')
+    o = tdata(client, tid)
+    assert o['final_races'] == 4 and o['races_per_heat'] == 2

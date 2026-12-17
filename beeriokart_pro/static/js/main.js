@@ -574,7 +574,7 @@ const NIGHT_MODES = {
   tournament: {
     title: '🏆 NEW TOURNAMENT', nameLabel: 'TOURNAMENT NAME',
     placeholder: 'Friday Night Cup',
-    racesLabel: 'RACES PER HEAT (GROUPS & FINAL)', races: [2, 3, 4, 5, 6], racesDefault: 3,
+    racesLabel: 'RACES PER HEAT', races: [2, 3, 4, 5, 6], racesDefault: 3,
     min: 3, max: 16, button: '🏁 START TOURNAMENT',
     hint: 'Groups, then a Grand Final, then a champion.',
   },
@@ -612,6 +612,7 @@ function setTournamentMode(mode) {
     races.value = String(m.racesDefault);
   }
   const rotation = _tMode === 'rotation';
+  document.getElementById('finalRacesGroup').hidden = rotation;
   const ranking = document.getElementById('nightRankingGroup');
   if (ranking) ranking.style.display = rotation ? '' : 'none';
   const draw = document.getElementById('drawSection');
@@ -649,7 +650,8 @@ function _tournamentSetup() {
   return {
     switches: parseInt(document.getElementById('tournamentSwitchesSelect')?.value, 10) || 1,
     capture:  parseInt(document.getElementById('tournamentCaptureSelect')?.value, 10) || 0,
-    races:    parseInt(document.getElementById('tournamentRacesSelect')?.value, 10) || 3,
+    races:    Number(document.getElementById('tournamentRacesSelect').value),
+    finalRaces: Number(document.getElementById('tournamentFinalRaces').value),
   };
 }
 
@@ -671,10 +673,10 @@ async function fetchTournamentPlan() {
     show(`<div class="plan-empty">Add at least ${least} players to see the plan.</div>`);
     return null;
   }
-  const { switches, capture, races } = _tournamentSetup();
+  const { switches, capture, races, finalRaces } = _tournamentSetup();
   const extra = _tMode === 'rotation'
     ? `&mode=rotation&ranking=${document.getElementById('tournamentRankingSelect')?.value || 'average'}`
-    : '';
+    : `&final_races=${finalRaces}`;
   try {
     const resp = await fetch(`/api/plan?players=${count}&switches=${switches}` +
                              `&capture=${capture}&races=${races}${extra}`);
@@ -719,6 +721,7 @@ function openNewTournamentModal(mode = 'tournament') {
   const switches = document.getElementById('tournamentSwitchesSelect');
   if (switches) switches.value = '2';
   fillCaptureSelect('tournamentCaptureSelect', 2, 1);
+  document.getElementById('tournamentFinalRaces').value = '3';
   _tPlan = null;
   const list = document.getElementById('tPlayerInputsList');
   if (list) {
@@ -1035,7 +1038,6 @@ async function submitNewTournament() {
   const name = nameInput?.value.trim();
   if (!name) { nameInput?.focus(); return; }
   if (_tMode === 'rotation') return submitNewNight(name);
-  const races = parseInt(document.getElementById('tournamentRacesSelect')?.value, 10) || 3;
 
   const cols = [...document.querySelectorAll('#tGroupCols .draw-col')];
   if (!cols.length) {
@@ -1070,7 +1072,8 @@ async function submitNewTournament() {
     const resp = await fetch('/tournaments', {
       method:  'POST',
       headers: {'Content-Type': 'application/json'},
-      body:    JSON.stringify({ name, races_per_heat: races, groups,
+      body:    JSON.stringify({ name, groups, races_per_heat: setup.races,
+                                final_races: setup.finalRaces,
                                 switches: setup.switches,
                                 capture_switches: setup.capture }),
     });

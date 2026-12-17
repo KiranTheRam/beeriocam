@@ -5,6 +5,23 @@ capture**, then [start one watcher per Switch](../capture_host/README.md#running
 The run sheet advances each console independently. Only confirmed races
 count toward standings.
 
+## Tournament dashboard
+
+Set 2–6 races per heat and 2–6 for the Grand Final independently.
+When advancing, pick the Switch and confirm the final race count alongside
+the controller order. Existing tournaments keep their original race counts.
+
+Open **Dashboard** on a tournament to pin it, or use `/dashboard` to follow
+the newest one. Select a race number or previous winner for results.
+The starting grid shows each finalist’s heat stats until the first confirmed
+final race. Only final points count toward the championship.
+
+Each numbered wheel tracks a Switch. **Active** means a watcher is on the
+current heat. **Standby** means it is checking in between assignments.
+**Offline** means no fresh heartbeat on a capture Switch for 15 seconds.
+**Manual** marks a Switch set up for hand entry. The dashboard checks
+every five seconds. Its own server connection appears next to the clock.
+
 ## Sign-in (Cloudflare Access SSO)
 
 There are no passwords. The app sits behind a Cloudflare Access (Zero

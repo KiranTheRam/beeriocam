@@ -971,6 +971,7 @@ img { max-width: 100%; }
 .form-hint { font-size: var(--fs-meta); color: var(--mut); margin-top: 6px; }
 .form-row { display: flex; gap: 8px; align-items: center; }
 .form-row .form-control { flex: 1; }
+.race-settings .form-group { flex: 1; min-width: 0; }
 
 .check-label {
   display: flex;
