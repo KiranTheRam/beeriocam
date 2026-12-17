@@ -2,7 +2,6 @@
 const POLL_MS = 5000;
 let _dLastJson = null;
 let tournament = null;
-const connectedHeats = new Set();
 const byId = id => document.getElementById(id);
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -41,31 +40,35 @@ function racePips(block) {
   for (let i = 1; i <= count; i++) {
     const race = block.races.find(r => r.race_num === i);
     if (race) {
-      const label = esc(`${race.heat} · Race ${i} · ${race.track}`);
-      html += `<button class="pip" data-race="${race.id}" aria-label="${label}" title="${label}">${i}</button>`;
+      html += `<span class="pip scored">${i}</span>`;
     } else {
       const review = pending > 0;
       if (review) pending--;
-      html += `<span class="pip ${review ? 'pending' : ''}">${i}</span>`;
+      const current = i === block.race_count + block.pending_count + 1;
+      html += `<span class="pip ${review ? 'pending' : current ? 'current' : ''}">${i}</span>`;
     }
   }
   return `<div class="pips">${html}</div>`;
 }
 
+function raceWinner(race) {
+  return race.places.find(p => parseInt(p.place, 10) === 1 && !p.dq);
+}
+
 function banner(race, block) {
   if (!race) return '';
-  const winner = race.places.find(p => parseInt(p.place, 10) === 1 && !p.dq);
+  const winner = raceWinner(race);
   const label = race.session_id === block.session_id ? '' : race.heat + ' · ';
   const art = race.has_art ? `<img alt="" src="${esc(race.image_url)}">` : '';
-  return `<button class="finish" data-race="${race.id}" aria-haspopup="dialog">
+  return `<div class="finish">
     ${art}<span class="finish-copy"><span class="eyebrow">${esc(label)}Race ${race.race_num} · ${winner ? 'Winner' : 'Result'}</span>
-    <strong>${winner ? esc(winner.player) : 'View results'}</strong>
-    <span class="course">${esc(race.track)}</span></span></button>`;
+    <strong>${winner ? esc(winner.player) : 'No winner'}</strong>
+    <span class="course">${esc(race.track)}</span></span></div>`;
 }
 
 // Rank, tiebreaks and wildcard selection come from the tournament planner.
 // Only confirmed competitors may be inside the cut. Exact ties stay open.
-function standings(block, o) {
+function groupStandings(block, o) {
   const ranked = rows(block);
   const slots = block.advance_slots || 0;
   const cut = ranked[slots - 1];
@@ -89,9 +92,6 @@ function standings(block, o) {
           const gap = cut.points - r.points;
           note = gap ? `${gap} pt${gap === 1 ? '' : 's'} back` : 'Behind on wins';
         }
-      } else if (scored && !i && !slots) {
-        const tied = tie(r, block.standings[1]);
-        note = tied ? 'Tie' : 'Leader'; style = tied ? 'tied' : 'through';
       }
       return `<div class="standing ${style}" data-player="${esc(r.player)}">
         <span class="rank">${scored ? i + 1 : '–'}</span>${seat(block, r.player)}
@@ -103,16 +103,11 @@ function standings(block, o) {
 
 function laneHeader(card, block, final = false) {
   const played = block.race_count + block.pending_count;
-  // Only flag a lost feed after seeing this heat connected. A new group
-  // can take a heartbeat or two to acquire the previous group's watcher.
-  if (block.watcher) connectedHeats.add(block.session_id);
-  const lost = card.capture && !block.watcher && played < block.races_target &&
-               connectedHeats.has(block.session_id);
   const status = block.done ? 'Finished' : played >= block.races_target ? 'In review'
     : `Race ${played + 1} of ${block.races_target}`;
   return `<header class="lane-head"><h2>Switch ${card.num}</h2>
     <strong>${final ? 'Grand Final' : 'Group ' + esc(block.label)}</strong>
-    <span class="race-count${lost ? ' down' : ''}">${lost ? 'Capture offline' : status}</span>
+    <span class="race-count">${status}</span>
     ${racePips(block)}</header>`;
 }
 
@@ -124,25 +119,124 @@ function groupLane(o, card, result) {
   const next = card.next[0];
   const roster = next ? `<div class="up-next"><span class="eyebrow">Up next · ${esc(next.title)}</span>
     <div>${next.players.map(p => `<span>${seat(next,p)}${esc(p)}</span>`).join('')}</div></div>` : '';
-  return laneHeader(card, block) + banner(result, block) + standings(block, o) + roster;
+  return laneHeader(card, block) + banner(result, block) + groupStandings(block, o) + roster;
 }
 
-function curveMarkup(block) {
-  if (!block.drunk_curve.some(s => s.points.length > 1)) return '';
-  return `<section class="curve"><h2>Drunk curve</h2><p>Average lap time · seconds</p>
-    <div class="dc-chart"></div><div class="dc-legend"></div></section>`;
+// Show the host's actual picks in controller order, including any tiebreak overrides.
+function startingGrid(o) {
+  return `<section class="grid-list"><h2>Starting grid</h2>
+    ${o.final.players.map(name => {
+      const group = o.groups.find(g => g.players.includes(name));
+      const score = group?.standings.find(r => r.player === name);
+      return `<div class="starter">${seat(o.final, name)}<strong>${esc(name)}</strong>
+        ${group ? `<span>Group ${esc(group.label)}</span>` : ''}
+        ${score ? `<b>${score.points} pts · ${winCount(score)}</b>` : ''}</div>`;
+    }).join('')}
+    <p>Everyone starts the final on zero points.</p></section>`;
 }
 
-function resultList(race) {
-  return `<ol class="placings">${race.places.map(p => `<li><span>${esc(p.place)}</span>
-    <strong>${esc(p.player)}</strong><b>${p.dq ? 'DQ' : '+' + p.points}</b></li>`).join('')}</ol>`;
+function winCount(row) {
+  return `${row.wins} win${row.wins === 1 ? '' : 's'}`;
+}
+
+// One column per racer keeps every result visible, even for a six-race heat.
+// Keep controller order stable as the live standings move around.
+function scorecard(block) {
+  if (!block.races.length) return '';
+  const names = [...new Set([...block.players, ...block.races.flatMap(r => r.places.map(p => p.player))])];
+  const label = block.label ? 'Group ' + esc(block.label) : 'Grand Final';
+  return `<table class="scorecard" aria-label="${label} results">
+    <thead><tr><th scope="col">${label} · Results</th>
+      ${names.map(name => `<th scope="col">${esc(name)}</th>`).join('')}
+    </tr></thead>
+    <tbody>${block.races.map(race => `<tr data-result="${race.id}">
+      <th scope="row"><span>R${race.race_num}</span>${esc(race.track)}</th>
+      ${names.map(name => {
+        const p = race.places.find(p => p.player === name);
+        if (!p) return '<td>–</td>';
+        const place = parseInt(p.place, 10);
+        const style = p.dq ? 'dq' : place === 1 ? 'win' : '';
+        return `<td class="${style}">${place ? '#' + place : esc(p.place)} <b>${p.dq ? 'DQ' : '+' + p.points}</b></td>`;
+      }).join('')}</tr>`).join('')}</tbody>
+  </table>`;
+}
+
+function renderHeats(o) {
+  const results = byId('heatResults');
+  const played = o.groups.filter(g => g.races.length);
+  results.hidden = !played.length;
+  results.dataset.count = played.length;
+  const html = played.map(scorecard).join('');
+  if (results._markup !== html) {
+    results.innerHTML = html;
+    results._markup = html;
+  }
+}
+
+function finalBoard(block) {
+  const [leader, second] = block.standings;
+  const sharesLead = row => row && row.points === leader.points && row.wins === leader.wins;
+  const tiedLead = sharesLead(second);
+  return `<section class="standings" data-session="${block.session_id}">
+    <h2>Championship standings</h2>
+    <p>${block.race_count} of ${block.races_target} final races scored</p>
+    ${rows(block).map((row, i) => {
+      const scored = i < block.standings.length;
+      const gap = scored ? leader.points - row.points : 0;
+      const tied = scored && tiedLead && sharesLead(row);
+      const status = !scored ? 'Unscored' : tied ? 'Tied for lead' : !i ? 'Leader'
+        : gap ? `${gap} pt${gap === 1 ? '' : 's'} back` : 'Behind on wins';
+      const width = leader?.points ? 100 * row.points / leader.points : 0;
+      return `<div class="standing ${tied ? 'tied' : scored && !i ? 'through' : ''}" data-player="${esc(row.player)}">
+        <span class="rank">${scored ? (tied ? 1 : i+1) : '–'}</span>
+        <div class="driver"><strong>${esc(row.player)}</strong>
+          <span>${status} · ${winCount(row)}</span></div>
+        ${seat(block, row.player)}
+        <b>${row.points}<small> pts</small></b>
+        <i style="width:${width}%"></i>
+      </div>`;
+    }).join('')}</section>`;
+}
+
+function renderFinal(main, o, previous) {
+  const final = o.final;
+  const lane = main.firstElementChild;
+  lane.dataset.switch = final.switch;
+  const side = main.querySelector('aside');
+  const result = latest([final]);
+  let left, right;
+  if (o.status === 'complete') {
+    left = podium(o);
+    right = scorecard(final);
+  } else {
+    left = laneHeader(o.run_sheet.switches[0], final, true);
+    if (!result) {
+      left += startingGrid(o);
+      const lastHeat = latest(o.groups);
+      right = banner(lastHeat, final) +
+        `<section class="format"><h2>Grand Final</h2><strong>${final.races_target} races</strong>
+          <p>Most points wins the title. Race wins break a points tie.</p></section>`;
+    } else {
+      left += banner(result, final) + scorecard(final);
+      right = finalBoard(final);
+    }
+  }
+  updateLane(lane, left, result, previous);
+  updateLane(side, right, result, previous);
 }
 
 function podium(o) {
   const finalists = rows(o.final);
   const sorted = [...finalists.filter(p => p.player === o.champion),
                   ...finalists.filter(p => p.player !== o.champion)];
-  return `<div class="podium"><span class="eyebrow">Tournament champion</span>
+  return `<div class="podium">
+    <svg class="crown" viewBox="0 0 100 68" aria-hidden="true">
+      <path fill="#ffca22" d="M4 14 28 31 50 3 72 31 96 14 85 56H15Z"/>
+      <path fill="#ffed94" d="M4 14 28 31 15 56ZM50 3 63 56H37ZM96 14 85 56 72 31Z"/>
+      <path fill="#ed9323" d="M15 59H85V67H15Z"/>
+      <path fill="#ae483b" d="M50 27 56 36 50 45 44 36Z"/>
+    </svg>
+    <span class="eyebrow">Tournament champion</span>
     <h2>${esc(o.champion)}</h2>
     <div class="steps">${[1,0,2].map(i => {
       const r = sorted[i];
@@ -154,18 +248,20 @@ function podium(o) {
 }
 
 function updateLane(el, html, race, previous) {
-  // Keep the other console's in-flight animation and keyboard focus intact.
+  // Keep the other console's in-flight animation intact.
   if (el._markup === html) return;
   const oldBoard = el.querySelector('.standings');
   const positions = new Map(Array.from(el.querySelectorAll('.standing'),
     row => [row.dataset.player, row.getBoundingClientRect().top]));
-  const focus = el.contains(document.activeElement) ? document.activeElement : null;
   el.innerHTML = html;
   el._markup = html;
-  if (focus?.dataset.race) {
-    el.querySelector(`.${focus.classList[0]}[data-race="${focus.dataset.race}"]`)?.focus({preventScroll: true});
+  if (reduceMotion.matches) return;
+  const champion = el.querySelector('.podium');
+  if (champion) {
+    confetti(champion, 100);
+    return;
   }
-  if (!previous || !race || reduceMotion.matches) return;
+  if (!previous || !race) return;
   const before = heats(previous).find(b => b.session_id === race.session_id);
   if (before?.races.some(r => r.order_key >= race.order_key)) return;
   const board = el.querySelector('.standings');
@@ -178,15 +274,19 @@ function updateLane(el, html, race, previous) {
     }
   }
   const finish = el.querySelector('.finish');
-  if (!finish || !race.places.some(p => parseInt(p.place, 10) === 1 && !p.dq)) return;
+  if (finish && raceWinner(race)) confetti(finish, 24);
+}
+
+function confetti(finish, count) {
   finish.classList.add('celebrate');
-  for (let i = 0; i < 24; i++) {
+  const distance = finish.clientHeight + 20;
+  for (let i = 0; i < count; i++) {
     const piece = document.createElement('i');
     finish.appendChild(piece);
     piece.style.left = `${(i * 37) % 100}%`;
     const fall = piece.animate([{transform: 'translateY(-15px)'}, {
-      transform: `translate(24px, ${finish.clientHeight + 20}px) rotate(450deg)`}],
-      {duration: 950 + i * 32, delay: (i * 73) % 450});
+      transform: `translate(${(i % 7 - 3) * 22}px, ${distance}px) rotate(600deg)`}],
+      {duration: 950 + i * 32, delay: (i * 73) % (count * 20)});
     fall.onfinish = () => piece.remove();
   }
 }
@@ -202,7 +302,6 @@ function renderMain(o, previous) {
   const mode = final ? o.status : 'group';
   main.dataset.mode = mode;
   main.dataset.count = final ? 1 : cards.length;
-  main.classList.remove('solo');
   const layout = `${o.id}-${mode}-${recap}-${cards.map(c => c.num).join('-')}`;
   if (layout !== main.dataset.layout) {
     main.dataset.layout = layout;
@@ -212,27 +311,28 @@ function renderMain(o, previous) {
   if (!final) {
     cards.forEach((card,i) => {
       const last = latest(recap ? [card.now] : o.groups.filter(b => b.switch === card.num));
-      const html = recap ? laneHeader(card, card.now) + banner(last, card.now) + standings(card.now, o)
+      const html = recap ? laneHeader(card, card.now) + banner(last, card.now) + groupStandings(card.now, o)
                          : groupLane(o, card, last);
       updateLane(main.children[i], html, last, previous);
     });
     return;
   }
-  main.firstElementChild.dataset.switch = final.switch;
-  const result = latest([final]);
-  const complete = o.status === 'complete';
-  const html = complete ? podium(o) :
-    laneHeader(cards[0], final, true) + banner(result, final) + standings(final, o);
-  updateLane(main.firstElementChild, html, result, previous);
-  const side = main.querySelector('aside');
-  side.innerHTML = curveMarkup(final) || (result ?
-    `<div class="last-result"><h2>Race ${result.race_num} results</h2>${resultList(result)}</div>` : '');
-  side.hidden = !side.innerHTML;
-  main.classList.toggle('solo', side.hidden);
-  renderDrunkCurve(final.drunk_curve, final.players, false, side.querySelector('.curve'));
+  renderFinal(main, o, previous);
+}
+
+function renderWatchers(watchers) {
+  const panel = byId('watchers');
+  const html = '<span class="eyebrow">Watchers</span>' + watchers.map(w =>
+    `<span class="watcher ${w.state}" aria-label="Switch ${w.switch} watcher ${w.state}">
+      <span class="wheel">${w.switch}</span>${w.state}</span>`).join('');
+  if (panel._markup !== html) {
+    panel.innerHTML = html;
+    panel._markup = html;
+  }
 }
 
 function renderFoot(o) {
+  renderWatchers(o.watchers);
   const fl = o.fastest_lap;
   const fast = byId('dashFast');
   const changed = fl && tournament?.id === o.id && tournament.fastest_lap &&
@@ -240,35 +340,18 @@ function renderFoot(o) {
   fast.innerHTML = fl ? `<span class="eyebrow">${fl.all_time ? '★ Track record' : 'Fastest lap'}</span>
     <b>${esc(fl.time)}</b><strong>${esc(fl.player)}</strong><span>${esc(fl.track)}</span>` : '';
   if (changed && !reduceMotion.matches) fast.animate([{background:'#61471e'}, {background:'transparent'}], 2200);
-  byId('dashProgress').innerHTML = `<span>${o.races_done} / ${o.races_total} races</span>
-    <div><i style="width:${Math.min(100,o.races_done / o.races_total * 100)}%"></i></div>`;
-  byId('history').hidden = !o.last_race;
-}
-
-function showRace(id) {
-  const block = heats(tournament).find(b => b.races.some(r => r.id === id));
-  const dialog = byId('raceDialog');
-  if (!block) { dialog.close(); return; }
-  const race = block.races.find(r => r.id === id);
-  byId('dashRace').innerHTML = heats(tournament).flatMap(b => b.races).map(r =>
-    `<option value="${r.id}" ${r.id === id ? 'selected' : ''}>${esc(r.heat)} · R${r.race_num} · ${esc(r.track)}</option>`).join('');
-  const detail = byId('raceDetail');
-  detail.innerHTML = `<div class="last-result"><h2>${esc(race.track)}</h2>${resultList(race)}</div>` + curveMarkup(block);
-  renderDrunkCurve(block.drunk_curve, block.players, true, detail.querySelector('.curve'));
-  if (!dialog.open) dialog.showModal();
+  const progress = byId('dashProgress');
+  progress.querySelector('span').textContent = `${o.races_done} / ${o.races_total} races`;
+  progress.querySelector('i').style.width = `${Math.min(100, o.races_done / o.races_total * 100)}%`;
 }
 
 function apply(data) {
   const o = data.tournament;
   const previous = tournament?.id === o?.id ? tournament : null;
-  const dialog = byId('raceDialog');
-  if (!previous) {
-    connectedHeats.clear();
-    dialog.close();
-  }
   byId('dashEmpty').hidden = !!o;
   byId('dashMain').hidden = byId('dashFoot').hidden = !o;
   if (!o) {
+    byId('heatResults').hidden = true;
     tournament = null;
     document.title = byId('dashName').textContent = 'Beerio Kart Pro';
     byId('dashStage').textContent = '';
@@ -285,10 +368,38 @@ function apply(data) {
     o.groups.every(g => g.advance_slots === 2) ? 'Top two advance' : 'Top two · Winner only in pairs';
   const subtitle = o.status === 'group' ? (o.run_sheet.action === 'advance' ? 'Grand Final up next' : rules) : '';
   byId('dashStage').innerHTML = `<strong>${stage[o.status]}</strong>${subtitle ? `<span>${subtitle}</span>` : ''}`;
+  renderHeats(o);
   renderMain(o, previous);
   renderFoot(o);
+  fitLabels();
   tournament = o;
-  if (dialog.open) showRace(Number(byId('dashRace').value));
+}
+
+// There is no hover or detail view on the monitor. Shrink only labels
+// that would otherwise be cut off, measuring after the display fonts load.
+function fitLabels() {
+  const labels = document.querySelectorAll(
+    '#dashName, .finish-copy > *, .standing strong, .starter strong, .step strong, ' +
+    '.podium h2, .up-next div > span, .scorecard th, #dashFast strong, #dashFast span:last-child');
+  for (const el of labels) {
+    el.style.fontSize = '';
+    el.classList.remove('wrap-name');
+  }
+  const sizes = [];
+  for (const el of labels) {
+    if (!el.clientWidth || el.scrollWidth <= el.clientWidth) continue;
+    const style = getComputedStyle(el);
+    const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+    const scale = (el.clientWidth - padding) / (el.scrollWidth - padding);
+    // Allow two lines for long driver names without growing every race row.
+    const wrap = scale < .8 && el.matches('thead th:not(:first-child)');
+    const ratio = wrap ? Math.min(.9, scale * 1.8) : scale * .96;
+    sizes.push({el, wrap, size: parseFloat(style.fontSize) * ratio});
+  }
+  for (const {el, wrap, size} of sizes) {
+    el.classList.toggle('wrap-name', wrap);
+    el.style.fontSize = size + 'px';
+  }
 }
 
 // Two finishes can trigger overlapping live updates. An older response
@@ -311,11 +422,13 @@ async function poll() {
       apply(JSON.parse(text));
       _dLastJson = text;
     }
+    byId('watchers').hidden = false;
     conn.classList.remove('off');
     conn.textContent = 'LIVE';
   } catch (err) {
     if (number < lastAppliedPoll) return;
     console.error(err);
+    byId('watchers').hidden = true;
     conn.classList.add('off');
     conn.textContent = 'OFFLINE';
   }
@@ -327,8 +440,7 @@ function tick() {
     now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
-// Keep the monitor awake and the cursor out of the way. Both best
-// effort: the wake lock needs HTTPS and a visible tab.
+// The wake lock needs HTTPS and a visible tab.
 async function keepAwake() {
   try {
     if ('wakeLock' in navigator && document.visibilityState === 'visible') {
@@ -337,14 +449,9 @@ async function keepAwake() {
   } catch (_) { /* not supported or not allowed */ }
 }
 
-let _cursorTimer = null;
-function wakeCursor() {
-  document.body.classList.remove('dash-hide-cursor');
-  clearTimeout(_cursorTimer);
-  _cursorTimer = setTimeout(() => document.body.classList.add('dash-hide-cursor'), 3000);
-}
-
 document.addEventListener('DOMContentLoaded', () => {
+  new ResizeObserver(fitLabels).observe(byId('dash'));
+  document.fonts.addEventListener('loadingdone', fitLabels);
   tick();
   setInterval(tick, 15000);
   poll();
@@ -352,18 +459,4 @@ document.addEventListener('DOMContentLoaded', () => {
   window.onLiveChange?.(poll);
   keepAwake();
   document.addEventListener('visibilitychange', keepAwake);
-  document.addEventListener('mousemove', wakeCursor);
-  wakeCursor();
-  byId('history').addEventListener('click', () => showRace(tournament.last_race.id));
-  byId('closeHistory').addEventListener('click', () => byId('raceDialog').close());
-  byId('dashRace').addEventListener('change', e => showRace(Number(e.target.value)));
-  byId('dashMain').addEventListener('click', e => {
-    const button = e.target.closest('[data-race]');
-    if (button) showRace(Number(button.dataset.race));
-  });
-  document.addEventListener('dblclick', e => {
-    if (e.target.closest('button, select, dialog')) return;
-    if (document.fullscreenElement) document.exitFullscreen?.();
-    else document.documentElement.requestFullscreen?.();
-  });
 });

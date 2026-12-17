@@ -461,6 +461,8 @@ def test_tournament_validation(client):
         [{'name': 'a'}, {'name': 'D'}, {'name': 'E'}]]
         ).status_code == 400                                # dup name
     assert make_tournament(client, races=9).status_code == 400
+    for invalid in (1, 7, 2.5, None, 'bad'):
+        assert make_tournament(client, final_races=invalid).status_code == 400
 
     r = make_tournament(client)
     assert r.status_code == 200
@@ -479,7 +481,7 @@ def test_tournament_validation(client):
 
 def test_final_only_tournament(client):
     login(client)
-    r = make_tournament(client, groups=[
+    r = make_tournament(client, final_races=5, groups=[
         [{'name': 'Ann'}, {'name': 'Ben'}, {'name': 'Cal'}]])
     assert r.status_code == 200
     tid = r.get_json()['id']
@@ -488,6 +490,8 @@ def test_final_only_tournament(client):
     assert o['groups'] == []
     assert o['final']['players'] == ['Ann', 'Ben', 'Cal']
     assert o['all_players'] == ['Ann', 'Ben', 'Cal']
+    assert o['final']['races_target'] == 5
+    assert dash(client, tid)['tournament']['races_total'] == 5
     # No group stage to reopen
     assert client.delete(f'/tournaments/{tid}/final').status_code == 400
 
@@ -656,6 +660,10 @@ def test_plan_endpoint(client):
     assert [g['size'] for g in plan['groups']] == [3, 3, 3]
     assert plan['advance']['wildcard'] is True
     assert plan['steps']
+    for players, total in [(8, 10), (3, 6)]:
+        plan = client.get(f'/api/plan?players={players}&races=2&final_races=6').get_json()
+        assert plan['total_races'] == total and plan['final_races'] == 6
+    assert client.get('/api/plan?players=9&final_races=8').status_code == 400
     assert client.get('/api/plan?players=17&switches=2').status_code == 400
     assert client.get('/api/plan?players=x').status_code == 400
     login(client, 'stats')
@@ -727,7 +735,7 @@ def test_run_sheet_follows_the_night(client):
     assert two['now']['session_id'] == c and one['next'] == []
     state = client.get(f'/tournaments/{tid}/state').get_json()
     assert state['sessions'][str(c)]['switch'] == 2
-    assert state['setup'] == [2, 1, 2]
+    assert state['setup'] == [2, 1, 2, 2]
 
     # A Switch goes home: its unfinished heat joins the one that is left.
     r = client.patch(f'/tournaments/{tid}', json={'switches': 1,
@@ -754,9 +762,14 @@ def test_old_tournaments_get_seated_on_upgrade(client):
                           ).get_json()['id']
     conn = beerio.get_db()
     conn.execute('UPDATE sessions SET switch_num = 0, play_order = 0')
+    conn.execute('UPDATE tournaments SET final_races = NULL')
     conn.commit()
     conn.close()
-    beerio.init_db()                      # the migration backfills seats
+    beerio.init_db()                      # backfill seats and preserve race counts
+    assert tdata(client, tid)['final_races'] == 2
+    client.patch(f'/tournaments/{tid}', json={'races_per_heat': 4})
+    beerio.init_db()
+    assert tdata(client, tid)['final_races'] == 2
     o = tdata(client, tid)
     assert [(g['switch'], g['order']) for g in o['groups']] == \
         [(1, 1), (2, 1), (1, 2)]
@@ -1401,6 +1414,63 @@ def confirm(c, sid, race_id, track='Test Track'):
     assert r.status_code == 200
 
 
+def test_final_switch_and_capture_length(client):
+    login(client)
+    tid = make_tournament(client, races=2, final_races=5, capture_switches=2).get_json()['id']
+    url = f'/tournaments/{tid}'
+    assert dash(client, tid)['tournament']['races_total'] == 9
+    assert client.patch(url, json={'final_races': 0}).status_code == 400
+    assert client.patch(url, json={'final_races': 4}).status_code == 200
+    assert client.get(url + '/state').get_json()['setup'] == [2, 2, 2, 4]
+    picks = ['Maya', 'Dylan']
+    assert client.post(url + '/advance', json={
+        'players': picks, 'final_races': 0}).status_code == 400
+    for invalid in (0, 3, None, 1.5, 'bad'):
+        assert client.post(url + '/advance', json={
+            'players': picks, 'switch': invalid}).status_code == 400
+    assert client.post(url + '/advance', json={'players': picks, 'switch': 2}).status_code == 200
+    o = dash(client, tid)['tournament']
+    assert o['races_total'] == 8
+    assert o['final']['switch'] == 2 and o['final']['races_target'] == 4
+    assert o['run_sheet']['switches'][0]['num'] == 2
+
+    def beat(num):
+        return client.post('/api/capture/heartbeat', headers={'X-Capture-Token': 'testtoken'},
+                           json={'tournament_id': tid, 'switch': num}).get_json()['target']
+
+    assert beat(1) is None
+    sid = o['final']['session_id']
+    for _ in range(4):
+        target = beat(2)
+        assert target['id'] == sid and target['races_target'] == 4
+        add_race(client, sid, picks)
+    assert beat(2) is None
+    assert tdata(client, tid)['run_sheet']['action'] == 'crown'
+
+
+def test_dashboard_watcher_health(client):
+    login(client)
+    tid = make_tournament(client, switches=3, capture_switches=2).get_json()['id']
+    a, b = [g['session_id'] for g in tdata(client, tid)['groups']]
+
+    def health():
+        return [w['state'] for w in dash(client, tid)['tournament']['watchers']]
+
+    assert health() == ['offline', 'offline', 'manual']
+    beerio._watcher_beat((tid, 1), a)
+    beerio._watcher_beat(b, b)  # direct session watcher
+    assert health() == ['active', 'active', 'manual']
+    for _ in range(2):
+        add_race(client, a, ['Maya', 'Sam'])
+    client.post('/api/capture/heartbeat', headers={'X-Capture-Token': 'testtoken'},
+                json={'tournament_id': tid, 'switch': 1, 'session_id': a})
+    assert health() == ['standby', 'active', 'manual']
+    assert not beerio.watcher_online(a)
+    stale = time.monotonic() - beerio.WATCHER_STALE_SECONDS
+    beerio._watcher_seen.update({(tid, 1): (None, stale), b: (b, stale)})
+    assert health() == ['offline', 'offline', 'manual']
+
+
 def test_dashboard_follows_newest_tournament(client):
     login(client)
     assert dash(client) == {'tournament': None, 'missing': False}
@@ -1448,7 +1518,7 @@ def test_dashboard_last_race_is_last_confirmed(client):
     assert lr['id'] == held and lr['heat'] == 'GROUP A'
 
 
-def test_dashboard_races_and_lap_curves_by_heat(client):
+def test_dashboard_races_by_heat(client):
     login(client)
     tid = make_tournament(client).get_json()['id']
     a, b = [g['session_id'] for g in tdata(client, tid)['groups']]
@@ -1467,19 +1537,17 @@ def test_dashboard_races_and_lap_curves_by_heat(client):
     assert [(r['race_num'], r['track']) for r in ga['races']] == [
         (1, 'First'), (2, 'Untimed'), (3, 'Third')]
     assert ga['races'][1]['places'][0]['player'] == 'Ishaan'
-    assert ga['drunk_curve'] == [{'player': 'Maya', 'points': [
-        {'race': 1, 'track': 'First', 'avg': 32},
-        {'race': 3, 'track': 'Third', 'avg': 34.75}]}]
-    assert gb['drunk_curve'][0]['player'] == 'Alex'
-    assert ga['drunk_curve'] == client.get(
-        f'/sessions/{a}/data').get_json()['drunk_curve']
+    assert 'drunk_curve' not in ga and 'drunk_curve' not in gb
+    # Session detail still owns the lap chart.
+    assert client.get(f'/sessions/{a}/data').get_json()['drunk_curve'] == [
+        {'player': 'Maya', 'points': [
+            {'race': 1, 'track': 'First', 'avg': 32},
+            {'race': 3, 'track': 'Third', 'avg': 34.75}]}]
 
     assert client.delete(f'/sessions/{a}/races/{first}').status_code == 200
     ga = dash(client, tid)['tournament']['groups'][0]
     assert [r['race_num'] for r in ga['races']] == [1, 2]
     assert ga['races'][1]['id'] == third
-    assert ga['drunk_curve'][0]['points'] == [
-        {'race': 2, 'track': 'Third', 'avg': 34.75}]
 
 
 def test_dashboard_rank_changes_use_latest_confirmation_in_each_heat(client):

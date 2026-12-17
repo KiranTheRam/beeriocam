@@ -523,7 +523,13 @@ function openAdvanceModal() {
   if (!slots) return;
   const COLOR_NAMES = ['YELLOW', 'BLUE', 'RED', 'GREEN'];
   const seats = o.final_seats || 4;
+  const switches = Array.from({length: o.switches}, (_, i) => {
+    const n = i + 1;
+    return `<option value="${n}">Switch ${n} · ${n <= o.capture_switches ? 'Capture' : 'Manual'}</option>`;
+  });
   slots.innerHTML = '';
+  document.getElementById('advanceSwitch').innerHTML = switches.join('');
+  document.getElementById('advanceRaces').value = String(o.final_races);
   for (let i = 0; i < seats; i++) {
     const q = o.qualifiers[i];
     const opts = ['<option value="">empty seat</option>'].concat(
@@ -580,7 +586,11 @@ async function submitAdvance() {
     const resp = await fetch(`/tournaments/${_tOverview.id}/advance`, {
       method:  'POST',
       headers: { 'Content-Type': 'application/json' },
-      body:    JSON.stringify({ players: picks }),
+      body:    JSON.stringify({
+        players: picks,
+        switch: Number(document.getElementById('advanceSwitch').value),
+        final_races: Number(document.getElementById('advanceRaces').value),
+      }),
     });
     const data = await resp.json();
     if (data.success) {
@@ -697,6 +707,7 @@ function openEditTournamentModal() {
   if (nameInput) nameInput.value = o.name;
   const races = document.getElementById('editTournamentRaces');
   if (races) races.value = String(o.races_per_heat);
+  document.getElementById('editFinalRaces').value = String(o.final_races);
   const switches = document.getElementById('editTournamentSwitches');
   if (switches) switches.value = String(o.switches);
   fillCaptureSelect('editTournamentCapture', o.switches, o.capture_switches);
@@ -757,6 +768,7 @@ async function submitEditTournament() {
       headers: { 'Content-Type': 'application/json' },
       body:    JSON.stringify({
         name, races_per_heat: races, renames,
+        final_races: Number(document.getElementById('editFinalRaces').value),
         switches: parseInt(document.getElementById('editTournamentSwitches')?.value, 10) || o.switches,
         capture_switches: parseInt(document.getElementById('editTournamentCapture')?.value, 10) || 0,
       }),

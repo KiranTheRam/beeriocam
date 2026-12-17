@@ -340,6 +340,7 @@ def init_db():
         "ALTER TABLE sessions ADD COLUMN tournament_id INTEGER",
         "ALTER TABLE sessions ADD COLUMN stage TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE sessions ADD COLUMN group_label TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE tournaments ADD COLUMN final_races INTEGER",
         # Night planner: how many Switches a tournament has (those with
         # capture are numbered first), and which Switch each heat plays
         # on plus its place in that Switch's queue. 0 = not seated yet.
@@ -361,6 +362,11 @@ def init_db():
             conn.commit()
         except sqlite3.OperationalError:
             pass  # Column already exists
+
+    # Preserve the original race count for existing finals, even if the
+    # host later changes the length of the group stage.
+    conn.execute("UPDATE tournaments SET final_races = races_per_heat "
+                 "WHERE kind = 'tournament' AND final_races IS NULL")
 
     # Tournaments from before the planner have heats with no Switch:
     # seat them the way the planner would have.
@@ -937,10 +943,9 @@ def _watcher_beat(source, session_id):
         for key, (_, seen) in list(_watcher_seen.items()):
             if now - seen >= WATCHER_STALE_SECONDS:
                 del _watcher_seen[key]
-        if session_id is None:
-            _watcher_seen.pop(source, None)
-        else:
-            _watcher_seen[source] = (session_id, now)
+        # A follower still beacons between heats. Keep its Switch alive
+        # without marking any session as capturing during the handoff.
+        _watcher_seen[source] = (session_id, now)
 
 
 def watcher_online(session_id):
@@ -1052,7 +1057,7 @@ def _tournament_overview(conn, trow):
     groups   = [_tournament_session_block(conn, s, target)
                 for s in children if s['stage'] == 'group']
     finals   = [s for s in children if s['stage'] == 'final']
-    final    = (_tournament_session_block(conn, finals[0], target)
+    final    = (_tournament_session_block(conn, finals[0], trow['final_races'])
                 if finals else None)
     qualifiers  = _tournament_qualifiers(groups)
     final_seats = (min(4, sum(g['advance_slots'] for g in groups) +
@@ -1066,6 +1071,7 @@ def _tournament_overview(conn, trow):
         'name':           trow['name'],
         'status':         trow['status'],
         'races_per_heat': target,
+        'final_races':    trow['final_races'],
         'champion':       trow['champion'],
         'created_at':     trow['created_at'],
         'groups':         groups,
@@ -1691,7 +1697,9 @@ def plan_preview():
         else:
             plan = planner.plan_tournament(
                 players, switches=switches, capture=capture,
-                races_per_heat=int(request.args.get('races', 3)))
+                races_per_heat=int(request.args.get('races', 3)),
+                final_races=int(request.args['final_races'])
+                if 'final_races' in request.args else None)
     except planner.PlanError as exc:
         return jsonify({'error': str(exc)}), 400
     except (TypeError, ValueError):
@@ -1699,11 +1707,40 @@ def plan_preview():
     return jsonify(plan)
 
 
+def _integer_or_zero(value):
+    # Accept integer strings from forms without truncating fractional JSON numbers.
+    try:
+        return int(str(value))
+    except ValueError:
+        return 0
+
+
+def _race_count(value, label):
+    value = _integer_or_zero(value)
+    if not 2 <= value <= 6:
+        raise ValueError(f'{label} must be 2-6')
+    return value
+
+
+def _switch_number(value, switches):
+    value = _integer_or_zero(value)
+    if not 1 <= value <= switches:
+        raise ValueError(f'This tournament has Switches 1-{switches}')
+    return value
+
+
+def _tournament_counts(data, existing=None):
+    heat_default = existing['races_per_heat'] if existing else 3
+    heats = _race_count(data.get('races_per_heat', heat_default), 'Races per heat')
+    final_default = existing['final_races'] if existing else heats
+    return heats, _race_count(data.get('final_races', final_default), 'Grand Final races')
+
+
 @app.route('/tournaments', methods=['POST'])
 @require_kart
 def create_tournament():
     """Create a tournament and one session per group. Body:
-    {name, races_per_heat, switches, capture_switches,
+    {name, races_per_heat, final_races, switches, capture_switches,
     groups: [[{name, character}, ...], ...]}, player order inside a
     group is the P1-P4 controller order on that group's Switch,
     exactly as at session creation. A single group means final-only
@@ -1714,19 +1751,13 @@ def create_tournament():
     data      = request.get_json(silent=True) or {}
     name      = (data.get('name') or '').strip()
     groups_in = data.get('groups') or []
-    try:
-        races_per_heat = int(data.get('races_per_heat', 3))
-    except (TypeError, ValueError):
-        races_per_heat = 0
-
     if not name:
         return jsonify({'error': 'Tournament name is required'}), 400
-    if not 2 <= races_per_heat <= 6:
-        return jsonify({'error': 'Races per heat must be 2-6'}), 400
     if not 1 <= len(groups_in) <= planner.MAX_GROUPS:
         return jsonify({'error': 'A tournament needs '
                                  f'1-{planner.MAX_GROUPS} groups'}), 400
     try:
+        races_per_heat, final_races = _tournament_counts(data)
         switches, capture = _switch_counts(data, 2, 1)
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 400
@@ -1766,9 +1797,9 @@ def create_tournament():
     conn = get_db()
     cur  = conn.execute(
         'INSERT INTO tournaments (name, races_per_heat, status, switches,'
-        ' capture_switches) VALUES (?, ?, ?, ?, ?)',
+        ' capture_switches, final_races) VALUES (?, ?, ?, ?, ?, ?)',
         (name, races_per_heat, 'final' if final_only else 'group',
-         switches, capture))
+         switches, capture, final_races))
     tid = cur.lastrowid
     if final_only:
         players, characters = groups[0]
@@ -1801,7 +1832,7 @@ def create_tournament():
 @require_kart
 def update_tournament(tournament_id):
     """Edit a tournament after creation: rename it (child session names
-    follow), change races_per_heat, change how many Switches (and
+    follow), change the race counts, change how many Switches (and
     capture sticks) are in play, or fix player-name typos. A rename
     propagates everywhere the name is stored, rosters, characters,
     recorded race results, lap/total times, and the champion. Group
@@ -1822,17 +1853,8 @@ def update_tournament(tournament_id):
             conn.close()
             return jsonify({'error': 'Tournament name is required'}), 400
 
-    rph = trow['races_per_heat']
-    if 'races_per_heat' in data:
-        try:
-            rph = int(data['races_per_heat'])
-        except (TypeError, ValueError):
-            rph = 0
-        if not 2 <= rph <= 6:
-            conn.close()
-            return jsonify({'error': 'Races per heat must be 2-6'}), 400
-
     try:
+        rph, final_races = _tournament_counts(data, trow)
         switches, capture = _switch_counts(
             data, trow['switches'], trow['capture_switches'])
     except ValueError as exc:
@@ -1886,8 +1908,8 @@ def update_tournament(tournament_id):
     champion = rn(trow['champion']) if trow['champion'] else ''
     conn.execute(
         'UPDATE tournaments SET name = ?, races_per_heat = ?, champion = ?, '
-        'switches = ?, capture_switches = ? WHERE id = ?',
-        (new_name, rph, champion, switches, capture, tournament_id))
+        'switches = ?, capture_switches = ?, final_races = ? WHERE id = ?',
+        (new_name, rph, champion, switches, capture, final_races, tournament_id))
     # A Switch that went home takes its heats with it: each one joins
     # the back of the shortest remaining queue.
     for c in children:
@@ -1938,9 +1960,9 @@ def _seat_heat(conn, tournament_id, session_id, switch):
     conn.execute('UPDATE sessions SET switch_num = ?, play_order = ? '
                  'WHERE id = ?', (switch, last + 1, session_id))
     with _watcher_lock:
-        for key, (sid, _) in list(_watcher_seen.items()):
+        for key, (sid, seen) in list(_watcher_seen.items()):
             if sid == session_id and isinstance(key, tuple):
-                del _watcher_seen[key]
+                _watcher_seen[key] = (None, seen)
 
 
 def _quietest_switch(conn, tournament_id, switches):
@@ -1973,13 +1995,10 @@ def tournament_move_heat(tournament_id, session_id):
         conn.close()
         return jsonify({'error': 'Heat not found'}), 404
     try:
-        switch = int(data.get('switch'))
-    except (TypeError, ValueError):
-        switch = 0
-    if not 1 <= switch <= trow['switches']:
+        switch = _switch_number(data.get('switch'), trow['switches'])
+    except ValueError as exc:
         conn.close()
-        return jsonify({'error': 'This tournament has Switches '
-                                 f"1-{trow['switches']}"}), 400
+        return jsonify({'error': str(exc)}), 400
     if switch != sess['switch_num']:
         _seat_heat(conn, tournament_id, session_id, switch)
         conn.commit()
@@ -2015,7 +2034,7 @@ def tournament_state(tournament_id):
     full overview when any of this changes."""
     conn = get_db(snapshot=True)
     trow = conn.execute(
-        'SELECT status, switches, capture_switches, races_per_heat '
+        'SELECT status, switches, capture_switches, races_per_heat, final_races '
         "FROM tournaments WHERE id = ? AND kind = 'tournament'",
         (tournament_id,)).fetchone()
     if not trow:
@@ -2039,7 +2058,7 @@ def tournament_state(tournament_id):
     conn.close()
     return jsonify({'status': trow['status'], 'sessions': sessions,
                     'setup': [trow['switches'], trow['capture_switches'],
-                              trow['races_per_heat']]})
+                              trow['races_per_heat'], trow['final_races']]})
 
 
 @app.route('/tournaments/<int:tournament_id>/data')
@@ -2059,10 +2078,10 @@ def tournament_data(tournament_id):
 @app.route('/tournaments/<int:tournament_id>/advance', methods=['POST'])
 @require_kart
 def tournament_advance(tournament_id):
-    """Create the Grand Final session. Body {players: [names]} in P1-P4
-    controller order; the client pre-fills the computed qualifiers and
-    the admin may swap in any group-stage player (that is the tiebreak
-    for a points+wins tie at the cut line)."""
+    """Create the Grand Final session. Body {switch, final_races, players}
+    with players in P1-P4 controller order. The client pre-fills the
+    computed qualifiers and the admin may swap in any group-stage player
+    (that is the tiebreak for a points+wins tie at the cut line)."""
     data  = request.get_json(silent=True) or {}
     picks = [str(p).strip() for p in (data.get('players') or [])
              if str(p).strip()]
@@ -2075,6 +2094,14 @@ def tournament_advance(tournament_id):
     if trow['status'] != 'group':
         conn.close()
         return jsonify({'error': 'Tournament is not in the group stage'}), 400
+
+    try:
+        switch = _switch_number(data.get('switch', 1), trow['switches'])
+        final_races = _race_count(data.get('final_races', trow['final_races']),
+                                  'Grand Final races')
+    except ValueError as exc:
+        conn.close()
+        return jsonify({'error': str(exc)}), 400
 
     roster = {}   # lowercase name -> (canonical name, character)
     for sess in _tournament_children(conn, tournament_id):
@@ -2106,9 +2133,9 @@ def tournament_advance(tournament_id):
         ' stage, group_label, switch_num, play_order)'
         ' VALUES (?,?,?,?,?,?,?,?)',
         (f"{trow['name']} - GRAND FINAL", json.dumps(finalists),
-         json.dumps(characters), tournament_id, 'final', '', 1, 1))
-    conn.execute("UPDATE tournaments SET status = 'final' WHERE id = ?",
-                 (tournament_id,))
+         json.dumps(characters), tournament_id, 'final', '', switch, 1))
+    conn.execute("UPDATE tournaments SET status = 'final', final_races = ? "
+                 "WHERE id = ?", (final_races, tournament_id))
     conn.commit()
     conn.close()
     return jsonify({'success': True})
@@ -2748,8 +2775,28 @@ def _current_tournament(conn):
         'ORDER BY created_at DESC, id DESC LIMIT 1').fetchone()
 
 
+def _dashboard_watchers(overview):
+    """Switch health is independent of a particular heat or browser tab."""
+    targets = {c['num']: c['now'] for c in overview['run_sheet']['switches']}
+    now = time.monotonic()
+    watchers = []
+    with _watcher_lock:
+        for num in range(1, overview['switches'] + 1):
+            target = targets.get(num)
+            beat = _watcher_seen.get((overview['id'], num))
+            if (target and target['watcher'] and
+                    target['race_count'] + target['pending_count'] < target['races_target']):
+                state = 'active'
+            elif beat and now - beat[1] < WATCHER_STALE_SECONDS:
+                state = 'standby'
+            else:
+                state = 'offline' if num <= overview['capture_switches'] else 'manual'
+            watchers.append({'switch': num, 'state': state})
+    return watchers
+
+
 def _dashboard_payload(conn, trow):
-    """Add confirmed results and lap curves by heat, plus tournament highlights."""
+    """Add confirmed results by heat, watcher health and tournament highlights."""
     overview = _tournament_overview(conn, trow)
     blocks = {b['session_id']: b for b in overview['groups']}
     if overview['final']:
@@ -2811,7 +2858,6 @@ def _dashboard_payload(conn, trow):
         block['previous_order'] = [name for name, _ in calculate_standings(
             previous, canonical_players=block['players'])]
         block['races'].sort(key=lambda race: race['race_num'])
-        block['drunk_curve'] = _drunk_curve(displays[sid], block['players'])
 
     fastest = None
     for track, rec in course_records(races).items():
@@ -2835,13 +2881,13 @@ def _dashboard_payload(conn, trow):
             'all_time':  prior is None or fastest['time'] < prior['time'],
         }
 
+    overview['watchers'] = _dashboard_watchers(overview)
     overview['last_race'] = last_race
     overview['fastest_lap'] = fastest
     overview['races_done'] = len(races)
     overview['races_total'] = (
         sum(g['races_target'] for g in overview['groups']) +
-        (overview['final']['races_target'] if overview['final']
-         else (overview['races_per_heat'] if overview['groups'] else 0)))
+        overview['final_races'])
     return overview
 
 
@@ -2989,7 +3035,9 @@ def _switch_targets(conn, trow, current=None):
         return out
     children = _tournament_children(conn, trow['id'])
     rows     = {s['id']: s for s in children}
-    blocks   = [_tournament_session_block(conn, s, target) for s in children]
+    blocks = [_tournament_session_block(
+        conn, s, trow['final_races'] if s['stage'] == 'final' else target)
+        for s in children]
     groups   = [b for b in blocks if rows[b['session_id']]['stage'] == 'group']
     finals   = [b for b in blocks if rows[b['session_id']]['stage'] == 'final']
     out = {}

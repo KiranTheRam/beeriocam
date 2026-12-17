@@ -81,7 +81,8 @@
       <div class="session-meta">
         {{ t.created_at | nice_date }} &nbsp;·&nbsp; {{ t.all_players|length }} players
         · {% if t.groups %}{{ t.groups|length }} groups{% else %}final only{% endif %}
-        · {{ t.races_per_heat }} races each
+        {% if t.groups %}· {{ t.races_per_heat }} races per heat{% endif %}
+        · {{ t.final_races }} final races
       </div>
     </div>
     <div class="session-card-actions">
@@ -261,11 +262,19 @@
                maxlength="80" autocomplete="off">
       </div>
 
-      <div class="form-group">
-        <label class="form-label" id="nightRacesLabel">RACES PER HEAT (GROUPS &amp; FINAL)</label>
-        <select id="tournamentRacesSelect" class="form-control">
-          <!-- options injected by JS: they differ per kind of night -->
-        </select>
+      <div class="form-row race-settings">
+        <div class="form-group">
+          <label class="form-label" id="nightRacesLabel" for="tournamentRacesSelect">RACES PER HEAT</label>
+          <select id="tournamentRacesSelect" class="form-control"></select>
+        </div>
+        <div class="form-group" id="finalRacesGroup">
+          <label class="form-label" for="tournamentFinalRaces">GRAND FINAL</label>
+          <select id="tournamentFinalRaces" class="form-control" onchange="refreshTournamentPlan()">
+            {% for n in range(2, 7) %}
+            <option value="{{ n }}">{{ n }} races</option>
+            {% endfor %}
+          </select>
+        </div>
       </div>
 
       <div class="form-group" id="nightRankingGroup" style="display:none;">

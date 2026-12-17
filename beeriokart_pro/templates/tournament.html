@@ -16,7 +16,7 @@
   <a class="btn btn-gray btn-nav" href="{{ url_for('tournament_recap', tournament_id=tournament.id) }}"
      title="The tournament at a glance: podium, awards, records, a shareable image">🎬 RECAP</a>
   <button class="btn btn-gray btn-nav admin-only" onclick="openEditTournamentModal()"
-          title="Rename the tournament, change races per heat, or fix a player name">
+          title="Rename the tournament, change race counts, or fix a player name">
     ✏️ EDIT
   </button>
   <a class="btn btn-gray btn-nav hide-sm"
@@ -56,6 +56,17 @@
   <div id="finalPanel"></div>
 </div>
 
+{% macro race_count(field, label) %}
+<div class="form-group">
+  <label class="form-label" for="{{ field }}">{{ label }}</label>
+  <select id="{{ field }}" class="form-control">
+    {% for n in range(2, 7) %}
+    <option value="{{ n }}">{{ n }} races</option>
+    {% endfor %}
+  </select>
+</div>
+{% endmacro %}
+
 <!-- ── Advance to Final Modal ── -->
 <div class="modal-overlay" id="advanceModal">
   <div class="modal-box" style="max-width:480px;">
@@ -63,8 +74,15 @@
       <span>⏫ ADVANCE TO FINAL</span>
       <button class="modal-close" onclick="closeAdvanceModal()">✕</button>
     </div>
-    <div class="modal-body" id="advanceSlots">
-      <!-- P1-P4 seat selects injected by JS -->
+    <div class="modal-body">
+      <div class="form-row race-settings">
+        <div class="form-group">
+          <label class="form-label" for="advanceSwitch">SWITCH</label>
+          <select class="form-control" id="advanceSwitch"></select>
+        </div>
+        {{ race_count('advanceRaces', 'Grand Final') }}
+      </div>
+      <div id="advanceSlots"><!-- P1-P4 seat selects injected by JS --></div>
     </div>
     <div class="modal-footer">
       <button class="btn btn-gray" onclick="closeAdvanceModal()">CANCEL</button>
@@ -88,15 +106,9 @@
         <input type="text" id="editTournamentName" class="form-control"
                maxlength="80" autocomplete="off">
       </div>
-      <div class="form-group">
-        <label class="form-label">RACES PER HEAT (GROUPS &amp; FINAL)</label>
-        <select id="editTournamentRaces" class="form-control">
-          <option value="2">2 races</option>
-          <option value="3">3 races</option>
-          <option value="4">4 races</option>
-          <option value="5">5 races</option>
-          <option value="6">6 races</option>
-        </select>
+      <div class="form-row race-settings">
+        {% if tournament.groups %}{{ race_count('editTournamentRaces', 'Races per heat') }}{% endif %}
+        {{ race_count('editFinalRaces', 'Grand Final') }}
       </div>
       <div class="form-group">
         <label class="form-label">🎮 SWITCHES</label>

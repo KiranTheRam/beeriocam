@@ -7,6 +7,7 @@ from pathlib import Path
 import threading
 
 import numpy as np
+import pytest
 from werkzeug.serving import make_server
 
 
@@ -22,7 +23,8 @@ def panel(order):
     return frame
 
 
-def test_parallel_feeds_through_grand_final(tmp_path, monkeypatch):
+@pytest.mark.parametrize('final_setup', [{}, {'switch': 2, 'final_races': 3}])
+def test_parallel_feeds_through_grand_final(tmp_path, monkeypatch, final_setup):
     root = Path(__file__).resolve().parent
     for directory in ('beeriokart_pro', 'capture_host'):
         monkeypatch.syspath_prepend(str(root / directory))
@@ -93,17 +95,21 @@ def test_parallel_feeds_through_grand_final(tmp_path, monkeypatch):
         assert [len(g['races']) for g in overview['groups']] == [2, 2, 2, 2]
         assert len(list((tmp_path / 'frames').glob('*.jpg'))) == 8
         assert admin.post(f'/tournaments/{tid}/advance', json={
-            'players': ['A1', 'B4', 'C1', 'D4']}).get_json()['success']
+            'players': ['A1', 'B4', 'C1', 'D4'], **final_setup}).get_json()['success']
         for flow in (one, two):
             flow.follower.beat()
             flow.follower.sync(flow)
-        assert two.session is None
-        assert one.session['title'] == 'GRAND FINAL'
-        assert race(one, [4, 3, 2, 1]) == 'D4'
-        assert race(one, [4, 1, 2, 3]) == 'D4'
+        active, idle = (two, one) if final_setup.get('switch') == 2 else (one, two)
+        assert idle.session is None
+        assert active.session['title'] == 'GRAND FINAL'
+        count = final_setup.get('final_races', 2)
+        assert active.session['races_target'] == count
+        for order in [[4, 3, 2, 1], [4, 1, 2, 3], [4, 2, 3, 1]][:count]:
+            assert race(active, order) == 'D4'
+        assert active.session is None
         assert admin.post(f'/tournaments/{tid}/complete', json={}).get_json()['success']
         overview = admin.get('/dashboard/data').get_json()['tournament']
-        assert overview['champion'] == 'D4' and overview['races_done'] == 10
+        assert overview['champion'] == 'D4' and overview['races_done'] == 8 + count
     finally:
         server.shutdown()
         thread.join()

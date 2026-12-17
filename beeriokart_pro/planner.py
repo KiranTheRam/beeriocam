@@ -17,7 +17,7 @@ The rules:
   runner-up, four send their winners.
 - Switch count never changes the format, only the schedule: groups
   play one per Switch, in waves. Switches with capture are numbered
-  first, so later waves and the final land on them.
+  first. The host picks the final Switch when advancing.
 
 A rotation has no format to pick, only rounds to seat:
 
@@ -120,10 +120,15 @@ def _check(players, switches, capture, races_per_heat):
         raise PlanError('Races per heat must be 2-6')
 
 
-def plan_tournament(players, switches=1, capture=0, races_per_heat=3):
+def plan_tournament(players, switches=1, capture=0, races_per_heat=3,
+                    final_races=None):
     """The full plan for a night, as a JSON-ready dict. `steps` is the
     plain-language version, in the order things happen."""
     _check(players, switches, capture, races_per_heat)
+    if final_races is None:
+        final_races = races_per_heat
+    if not 2 <= final_races <= 6:
+        raise PlanError('Grand Final races must be 2-6')
     sizes = group_sizes(players)
     final_only = len(sizes) == 1
     final = {'switch': 1, 'capture': capture >= 1,
@@ -132,17 +137,18 @@ def plan_tournament(players, switches=1, capture=0, races_per_heat=3):
     if final_only:
         steps = [
             f'{players} players fit on one Switch: straight to a Grand '
-            f'Final of {_plural(races_per_heat, "race")}, no group stage.',
+            f'Final of {_plural(final_races, "race")}, no group stage.',
             'Play it on Switch 1.',
             _capture_step(1, capture),
         ]
         return {
             'players': players, 'switches': switches, 'switches_used': 1,
             'capture': capture, 'races_per_heat': races_per_heat,
+            'final_races': final_races,
             'final_only': True, 'groups': [], 'waves': 0,
             'advance': {'per_group': 0, 'wildcard': False,
                         'final_seats': final['seats']},
-            'final': final, 'total_races': races_per_heat, 'steps': steps,
+            'final': final, 'total_races': final_races, 'steps': steps,
         }
 
     per_group, wildcard = advance_rule(len(sizes))
@@ -179,17 +185,18 @@ def plan_tournament(players, switches=1, capture=0, races_per_heat=3):
             who += (f' (only the winner of Group {_join(short)})')
     else:
         who = 'Group winners'
-    steps.append(f'{who} reach a {seats}-player Grand Final on Switch 1.')
+    steps.append(f'{who} reach a {seats}-player Grand Final of {final_races} races. '
+                 'Choose the Switch when advancing.')
     steps.append(_capture_step(used, capture))
 
     return {
         'players': players, 'switches': switches, 'switches_used': used,
-        'capture': capture, 'races_per_heat': races_per_heat,
+        'capture': capture, 'races_per_heat': races_per_heat, 'final_races': final_races,
         'final_only': False, 'groups': groups, 'waves': waves,
         'advance': {'per_group': per_group, 'wildcard': wildcard,
                     'final_seats': seats},
         'final': final,
-        'total_races': (len(sizes) + 1) * races_per_heat,
+        'total_races': len(sizes) * races_per_heat + final_races,
         'steps': steps,
     }
 
