@@ -1,4 +1,4 @@
-"""Live preview and auto-capture for the Genki ShadowCast.
+"""Live preview and auto-capture from an HDMI capture card.
 
 Opens the capture stick as a standard webcam and shows the incoming HDMI
 feed in a window. When a Flask session and a config.json are available,
@@ -99,7 +99,22 @@ except ImportError as exc:
 WINDOW_NAME = "Beeriocam"
 SCREENSHOT_DIR = Path(__file__).resolve().parent / "screenshots"
 
-DEFAULT_NAME = "ShadowCast"
+# Auto-selection: any HDMI capture card, never a webcam. Names are
+# matched case-insensitively as substrings.
+CAPTURE_NAMES = (
+    "shadowcast", "genki", "elgato", "cam link", "game capture", "hd60",
+    "4k60", "avermedia", "live gamer", "live streamer", "razer ripsaw",
+    "magewell", "usb capture", "hdmi", "capture", "usb video", "ms2109",
+    "ms2130", "macrosilicon", "uvc video", "hagibis", "ugreen", "evga xr1", "nzxt signal",
+    "mirabox", "j5create", "startech", "epiphan", "blackmagic",
+    "decklink", "intensity", "video grabber",
+)
+WEBCAM_NAMES = (
+    "facetime", "webcam", "web cam", "integrated", "built-in", "isight",
+    "ir camera", "virtual", "obs", "snap camera", "continuity", "iphone",
+    "ipad", "desk view", "brio", "c920", "c922", "c930", "kiyo",
+    "streamcam", "droidcam", "epoccam", "nvidia broadcast", "camo",
+)
 DEFAULT_WIDTH = 1920
 DEFAULT_HEIGHT = 1080
 DEFAULT_FPS = 30
@@ -272,7 +287,7 @@ def _list_devices_linux():
 def print_device_list(devices):
     if not any(devices):
         print("No capture devices found.")
-        print("Check the ShadowCast is plugged in (a USB 3 port is best).")
+        print("Check the capture card is plugged in (a USB 3 port is best).")
         return
     print("Available capture devices:")
     for index, name in enumerate(devices):
@@ -363,31 +378,42 @@ def resolve_device(args, devices):
         print_device_list(devices)
         raise WatcherError("Pick one with --device N.")
 
-    # 3. Auto: find the ShadowCast by name so the built-in webcam is
-    #    never grabbed by accident.
-    matches = [i for i, n in enumerate(devices)
-               if n and DEFAULT_NAME.lower() in n.lower()]
-    if len(matches) > 1:
+    # 3. Auto: a capture card by name, so the built-in webcam is never
+    #    grabbed by accident. Failing that, the one device that is not
+    #    a known webcam (cheap HDMI sticks have generic names).
+    present = [i for i, n in enumerate(devices) if n]
+    if not present:
+        raise WatcherError(
+            "No capture devices found. Plug in the capture card and try "
+            "again.")
+    cards = [i for i in present if _is_capture_card(devices[i])]
+    if not cards:
+        cards = [i for i in present if not _is_webcam(devices[i])]
+    if len(cards) > 1:
         print_device_list(devices)
-        raise WatcherError("Multiple ShadowCasts found. Start one watcher "
-                           "per Switch with a different --device N.")
-    if matches:
-        index = matches[0]
+        raise WatcherError("More than one capture card found. Pick one with "
+                           "--device N (one watcher per Switch).")
+    if cards:
+        index = cards[0]
         print(f"Auto-selected [{index}] {devices[index]}")
         return index, devices[index]
 
-    # 4. Fall back to the first device, but say so loudly.
-    present = [i for i, n in enumerate(devices) if n]
-    if present:
-        first = present[0]
-        print(f"No '{DEFAULT_NAME}' device found. Falling back to "
-              f"[{first}] {devices[first]}.")
-        print("If that is the wrong camera, run --list then pass --device N.")
-        return first, devices[first]
+    # 4. Only webcams in sight: use the first, but say so loudly.
+    first = present[0]
+    print(f"No capture card found. Falling back to [{first}] "
+          f"{devices[first]}.")
+    print("If that is the wrong camera, run --list then pass --device N.")
+    return first, devices[first]
 
-    raise WatcherError(
-        "No capture devices found. Plug in the ShadowCast and try again."
-    )
+
+def _is_webcam(name):
+    name = name.lower()
+    return any(word in name for word in WEBCAM_NAMES)
+
+
+def _is_capture_card(name):
+    return (not _is_webcam(name)
+            and any(word in name.lower() for word in CAPTURE_NAMES))
 
 
 def decode_fourcc(value):
@@ -488,7 +514,7 @@ def open_failure_message(index, device_name, devices):
     else:
         message = (
             f"Could not open device {index}.\n"
-            "Check the ShadowCast is plugged in, then run --list to see "
+            "Check the capture card is plugged in, then run --list to see "
             "what is available."
         )
     if sys.platform == "darwin":
@@ -817,7 +843,7 @@ def run_preview(cap, device_name, mirror, flow=None, ui=None):
                 if flow and flow.follower:
                     flow.follower.device_lost.set()
                 say("Lost the capture device - reconnecting. Check the "
-                    "ShadowCast's USB and HDMI cables.")
+                    "capture card's USB and HDMI cables.")
                 if ui:
                     ui.fps = 0.0
                     ui.mode_line = "DEVICE LOST"
@@ -1144,7 +1170,7 @@ def setup_capture(args):
 
 def build_parser():
     parser = argparse.ArgumentParser(
-        description="Live preview for the Genki ShadowCast capture device.")
+        description="Live preview and race capture from an HDMI capture card.")
     parser.add_argument("--list", action="store_true",
                         help="list capture devices by name and exit")
     parser.add_argument("--formats", action="store_true",
