@@ -3,7 +3,8 @@
 Tooling that watches the Nintendo Switch HDMI feed and sends Mario Kart
 World race results to the Beerio Kart Pro app.
 
-`watch.py` opens the Genki ShadowCast as a webcam and shows the live feed
+`watch.py` opens an HDMI capture card (built on a Genki ShadowCast; an
+Elgato, AVerMedia or no-name USB stick works the same) as a webcam and shows the live feed
 in a preview window. When it is pointed at a Beerio Kart Pro session, it
 watches for end-of-race results panels and reads each player's finish
 from the colour of their row, in local multiplayer, Mario Kart World
@@ -34,9 +35,12 @@ controller order and the mapping takes care of itself.
   `sudo apt install python3-venv python3-pip libgl1 libglib2.0-0`
   (the last two are what OpenCV loads at import time). The script says
   so if either is missing.
-- A Genki ShadowCast plugged into a USB port, a USB 3 port (usually
-  blue) is best, since 1080p needs the bandwidth.
-- The Genki Arcade app **closed**. It locks the capture device.
+- An HDMI capture card that shows up as a webcam (Genki ShadowCast,
+  Elgato HD60 X / Cam Link, AVerMedia, a no-name USB stick, ...),
+  plugged into a USB port. A USB 3 port (usually blue) is best, since
+  1080p needs the bandwidth. It must deliver 1920x1080.
+- The card's own app (Genki Arcade, Elgato Studio, ...) **closed**. It
+  locks the capture device.
 - On macOS: the first run pops the camera-permission dialog for your
   terminal app, allow it. (Denied it by accident? System Settings →
   Privacy & Security → Camera.)
@@ -51,7 +55,7 @@ controller order and the mapping takes care of itself.
 
 ### Switch 2 output settings
 
-The ShadowCast tops out at 1080p with no HDR. On a Switch 2 set:
+Capture cards like the ShadowCast top out at 1080p with no HDR. On a Switch 2 set:
 
 - System Settings → Display → **TV Resolution → 1080p**
 - System Settings → Display → **HDR Output → Off**
@@ -87,9 +91,11 @@ python watch.py --list      # see the capture devices and their indices
 python watch.py             # start the watcher
 ```
 
-`watch.py` with no arguments auto-selects a single device whose name contains
-"ShadowCast". If several match, choose one by index. Find the right index with
-`--list` and pass `--device N` (or `--name shadowcast`).
+`watch.py` with no arguments auto-selects the capture card: a device named
+like one (ShadowCast, Elgato, Cam Link, AVerMedia, "USB Video", "HDMI",
+"Capture", ...) or, failing that, the only device that is not a known webcam.
+With two cards plugged in it stops and asks: find the right index with
+`--list` and pass `--device N` (or `--name elgato`).
 
 The terminal walks through three screens:
 
@@ -418,7 +424,7 @@ keep them. The same values live under `detector` in `config.json`:
   run again.
 - **Black window**: on a Switch 2, set TV Resolution to 1080p and HDR
   Output to Off (see above). Otherwise check the console is powered on
-  and the HDMI cable is seated in the ShadowCast. On a Mac, a black or
+  and the HDMI cable is seated in the capture card. On a Mac, a black or
   dead feed is also what a denied camera permission looks like: System
   Settings → Privacy & Security → Camera, allow your terminal app, then
   restart the watcher.

@@ -386,3 +386,34 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def test_auto_picks_any_capture_card_over_a_webcam():
+    args = watch.build_parser().parse_args([])
+    cases = [
+        (["FaceTime HD Camera", "Elgato HD60 X"], 1),
+        (["Integrated Webcam", "Cam Link 4K"], 1),
+        (["AVerMedia Live Gamer MINI", "Logitech BRIO"], 0),
+        (["HD Pro Webcam C920", "USB Video"], 1),
+        # A no-name stick: the only device that is not a known webcam.
+        (["FaceTime HD Camera", "USB2.0 PC CAMERA"], 1),
+        (["OBS Virtual Camera", "Genki ShadowCast"], 1),
+    ]
+    for devices, want in cases:
+        assert watch.resolve_device(args, devices) == (want, devices[want]), devices
+
+
+def test_two_capture_cards_need_a_device_index():
+    args = watch.build_parser().parse_args([])
+    try:
+        watch.resolve_device(args, ["Elgato HD60 X", "USB Video"])
+    except watch.WatcherError as exc:
+        assert "--device" in str(exc)
+    else:
+        raise AssertionError("picked one of two capture cards on its own")
+
+
+def test_only_webcams_falls_back_to_the_first():
+    args = watch.build_parser().parse_args([])
+    devices = ["FaceTime HD Camera", "OBS Virtual Camera"]
+    assert watch.resolve_device(args, devices) == (0, devices[0])
