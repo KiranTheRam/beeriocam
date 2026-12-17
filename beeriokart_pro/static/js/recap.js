@@ -63,7 +63,7 @@ async function drawRecapImage() {
     ctx.fillStyle = '#eceef8'; ctx.font = `800 38px ${body}`;
     ctx.fillText(_fitText(ctx, p.player, colW), x, base - h - 60);
     ctx.fillStyle = '#9aa2c4'; ctx.font = `600 28px ${body}`;
-    const score = d.ranking === 'average' ? `${p.avg_points} avg` : `${p.points} pts`;
+    const score = p.score;
     ctx.fillText(score, x, base - h - 22);
   });
 

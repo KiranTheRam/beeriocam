@@ -3,7 +3,7 @@
 
 {% block nav_actions %}
   <a href="{{ back_url }}" class="btn btn-blue btn-nav" title="Back">
-    <span class="nav-ico">←</span><span class="nav-label">← BACK</span>
+    <span class="nav-ico">←</span><span class="nav-label">&lt; BACK</span>
   </a>
 {% endblock %}
 
@@ -13,7 +13,7 @@
   <div class="recap-kicker">{{ kicker }}</div>
   <h1>{{ title }}</h1>
   <div class="recap-meta">
-    {% if date %}{{ date }} · {% endif %}{{ recap.race_count }} race{{ 's' if recap.race_count != 1 else '' }}
+    {% if date %}{{ date | nice_date }} · {% endif %}{{ recap.race_count }} race{{ 's' if recap.race_count != 1 else '' }}
     · {{ recap.standings | length }} player{{ 's' if recap.standings | length != 1 else '' }}
   </div>
 </div>
@@ -38,9 +38,7 @@
        href="{{ url_for('player_stats', player_name=p.player) }}">
       <div class="podium-medal">{{ ['🥇', '🥈', '🥉'][i] }}</div>
       <div class="podium-name">{{ p.player }}</div>
-      <div class="podium-score">
-        {% if recap.ranking == 'average' %}{{ p.avg_points }} avg{% else %}{{ p.points }} pts{% endif %}
-      </div>
+      <div class="podium-score">{{ p.score }}</div>
       <div class="podium-block">{{ i + 1 }}</div>
     </a>
   {% endfor %}
@@ -83,7 +81,7 @@
 
 <div class="grid-2col">
   <div>
-    <h2 class="section-title">📋 FINAL STANDINGS</h2>
+    <h2 class="section-title">📋 {{ 'TOURNAMENT TOTALS' if recap.podium_from_final else 'FINAL STANDINGS' }}</h2>
     <div class="card card-flush">
       <div class="table-scroll-card">
       <table class="data-table">
@@ -98,6 +96,9 @@
             <td>{{ loop.index }}</td>
             <td class="player-name">
               <a href="{{ url_for('player_stats', player_name=p.player) }}">{{ p.player }}</a>
+              {% if p.provisional %}
+              <span class="chip few-chip" title="Fewer than half the races of the busiest player">FEW RACES</span>
+              {% endif %}
             </td>
             <td class="num points-cell">{{ p.points }}</td>
             <td class="num">{{ p.avg_points }}</td>
@@ -144,7 +145,7 @@
 </div>
 
 <script id="recapData" type="application/json">{{ {
-  'title': title, 'kicker': kicker, 'date': date, 'champion': champion,
+  'title': title, 'kicker': kicker, 'date': date | nice_date, 'champion': champion,
   'races': recap.race_count, 'ranking': recap.ranking,
   'podium': recap.podium, 'awards': recap.awards, 'records': recap.records,
 } | tojson }}</script>

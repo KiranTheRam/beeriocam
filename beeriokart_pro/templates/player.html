@@ -3,7 +3,7 @@
 
 {% block nav_actions %}
   <a href="{{ url_for('stats') }}" class="btn btn-blue btn-nav" title="Back to stats">
-    <span class="nav-ico">📊</span><span class="nav-label">← STATS</span>
+    <span class="nav-ico">📊</span><span class="nav-label">&lt; STATS</span>
   </a>
 {% endblock %}
 {% block nav_stats %}{% endblock %}
@@ -191,7 +191,7 @@
             </div>
           </td>
           <td class="num points-cell">{{ bl.time_str }}</td>
-          <td>{% if bl.is_record %}<span class="chip" title="Fastest lap anyone has driven on this track">⭐ COURSE RECORD</span>{% endif %}</td>
+          <td>{% if bl.is_record %}<span class="chip" title="Fastest lap anyone has driven on this track">⭐ <span class="hide-sm">COURSE </span>RECORD</span>{% endif %}</td>
         </tr>
       {% endfor %}
     </tbody>

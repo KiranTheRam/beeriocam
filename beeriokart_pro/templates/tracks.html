@@ -3,7 +3,7 @@
 
 {% block nav_actions %}
   <a href="{{ url_for('stats') }}" class="btn btn-blue btn-nav" title="Back to stats">
-    <span class="nav-ico">📊</span><span class="nav-label">← STATS</span>
+    <span class="nav-ico">📊</span><span class="nav-label">&lt; STATS</span>
   </a>
 {% endblock %}
 {% block nav_stats %}{% endblock %}
@@ -25,7 +25,7 @@
   <div class="table-scroll-card">
   <table class="data-table">
     <thead>
-      <tr><th>TRACK</th><th class="num">RACES</th><th class="num">RECORD LAP</th><th>HOLDER</th></tr>
+      <tr><th>TRACK</th><th class="num">RACES</th><th class="num">RECORD<span class="hide-sm"> LAP</span></th><th>HOLDER</th></tr>
     </thead>
     <tbody>
       {% for t in tracks %}

@@ -3,7 +3,7 @@
 
 {% block nav_actions %}
   <a href="{{ url_for('tracks_index') }}" class="btn btn-blue btn-nav" title="All tracks">
-    <span class="nav-ico">🗺️</span><span class="nav-label">← TRACKS</span>
+    <span class="nav-ico">🗺️</span><span class="nav-label">&lt; TRACKS</span>
   </a>
 {% endblock %}
 
@@ -23,7 +23,7 @@
     <h1>🗺️ {{ track }}</h1>
     <div class="meta">
       raced {{ plays }} time{{ 's' if plays != 1 else '' }}
-      {% if first %}· first {{ first }} · last {{ last }}{% endif %}
+      {% if first %}· first {{ first | nice_date }} · last {{ last | nice_date }}{% endif %}
     </div>
   </div>
 </div>
@@ -53,8 +53,8 @@
   <table class="data-table">
     <thead>
       <tr><th>PLAYER</th><th class="num">RACES</th><th class="num">WINS</th>
-          <th class="num">AVG FINISH</th><th class="num">PTS / RACE</th>
-          <th class="num">BEST LAP</th></tr>
+          <th class="num">AVG<span class="hide-sm"> FINISH</span></th><th class="num">PTS/RACE</th>
+          <th class="num">BEST<span class="hide-sm"> LAP</span></th></tr>
     </thead>
     <tbody>
       {% for p in players %}
@@ -87,7 +87,7 @@
           <tr class="{{ 'row-first' if loop.first else '' }}">
             <td class="num points-cell">{{ h.time }}</td>
             <td class="player-name">{{ h.player }}</td>
-            <td class="recap-mut">{{ h.date }} · {{ h.session }}</td>
+            <td class="recap-mut">{{ h.date | nice_date }} · {{ h.session }}</td>
           </tr>
           {% endfor %}
         </tbody>
@@ -102,7 +102,7 @@
     <div class="card">
       {% for r in recent %}
       <div class="recap-record">
-        <span class="recap-mut">{{ r.date }} · {{ r.session }}</span><br>
+        <span class="recap-mut">{{ r.date | nice_date }} · {{ r.session }}</span><br>
         {% for pos, name in r.places %}{{ pos }} {{ name }}{% if not loop.last %} · {% endif %}{% endfor %}
       </div>
       {% endfor %}

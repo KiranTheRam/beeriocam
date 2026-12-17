@@ -95,7 +95,7 @@
     </thead>
     <tbody>
       {% for t in tournaments_list %}
-        <tr class="{{ 'row-first' if loop.index == 1 else '' }}">
+        <tr>
           <td>🏆 {{ t.name }}</td>
           <td class="mut-cell hide-sm">{{ t.date | nice_date }}</td>
           <td class="player-name">
@@ -110,7 +110,7 @@
           </td>
           <td>
             <a href="{{ url_for('tournament_detail', tournament_id=t.id) }}" class="btn btn-green btn-nav">
-              BRACKET →
+              BRACKET &gt;
             </a>
             <a href="{{ url_for('tournament_recap', tournament_id=t.id) }}" class="btn btn-gray btn-nav" title="Recap">🎬</a>
           </td>
@@ -139,7 +139,7 @@
     </thead>
     <tbody>
       {% for n in nights_list %}
-        <tr class="{{ 'row-first' if loop.index == 1 else '' }}">
+        <tr>
           <td>🍻 {{ n.name }}</td>
           <td class="mut-cell hide-sm">{{ n.date | nice_date }}</td>
           <td class="num hide-sm">{{ n.races }}</td>
@@ -155,7 +155,7 @@
           </td>
           <td>
             <a href="{{ url_for('night_detail', night_id=n.id) }}" class="btn btn-green btn-nav">
-              TABLE →
+              TABLE &gt;
             </a>
             <a href="{{ url_for('night_recap', night_id=n.id) }}" class="btn btn-gray btn-nav" title="Recap">🎬</a>
           </td>
@@ -262,7 +262,7 @@
         <a href="{{ url_for('session_recap', session_id=s.id) }}" class="btn btn-gray btn-nav" title="Recap">🎬</a>
         {% if can_kart %}
           <a href="{{ url_for('session_detail', session_id=s.id) }}" class="btn btn-green btn-nav">
-            VIEW →
+            VIEW &gt;
           </a>
         {% endif %}
       </span>

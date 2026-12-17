@@ -19,6 +19,7 @@
 </div>
 
 {% if nights %}
+<div class="home-group">
 <h2 class="section-title">🍻 CASUAL NIGHTS</h2>
 {% for n in nights %}
 <div class="session-card tournament-card"
@@ -42,9 +43,9 @@
         <span class="chip" style="color:var(--yellow); border-color:rgba(255,208,37,.5);">ROUND {{ n.round }}</span>
       {% endif %}
       <a href="{{ url_for('night_detail', night_id=n.id) }}" class="btn btn-green btn-nav">
-        VIEW →
+        VIEW &gt;
       </a>
-      <button class="btn btn-yellow btn-icon"
+      <button class="btn btn-gray btn-icon"
               onclick="openRenameModal({{ n.id }}, '{{ n.name | replace("\\", "\\\\") | replace("'", "\\'") }}', 'night')"
               title="Rename night">
         ✏️
@@ -66,9 +67,11 @@
   </div>
 </div>
 {% endfor %}
+</div>
 {% endif %}
 
 {% if tournaments %}
+<div class="home-group">
 <h2 class="section-title">🏆 TOURNAMENTS</h2>
 {% for t in tournaments %}
 <div class="session-card tournament-card"
@@ -97,9 +100,9 @@
         <span class="chip" style="color:var(--yellow); border-color:rgba(255,208,37,.5);">GROUP STAGE</span>
       {% endif %}
       <a href="{{ url_for('tournament_detail', tournament_id=t.id) }}" class="btn btn-green btn-nav">
-        VIEW →
+        VIEW &gt;
       </a>
-      <button class="btn btn-yellow btn-icon"
+      <button class="btn btn-gray btn-icon"
               onclick="openRenameModal({{ t.id }}, '{{ t.name | replace("\\", "\\\\") | replace("'", "\\'") }}', 'tournament')"
               title="Rename tournament">
         ✏️
@@ -117,6 +120,7 @@
   </div>
 </div>
 {% endfor %}
+</div>
 {% endif %}
 
 <!-- History -->
@@ -155,9 +159,9 @@
         </div>
         <div class="session-card-actions">
           <a href="{{ url_for('session_detail', session_id=s.id) }}" class="btn btn-green btn-nav">
-            VIEW →
+            VIEW &gt;
           </a>
-          <button class="btn btn-yellow btn-icon"
+          <button class="btn btn-gray btn-icon"
                   onclick="openRenameModal({{ s.id }}, '{{ s.name | replace("'", "\\'") }}')"
                   title="Rename session">
             ✏️
@@ -399,6 +403,13 @@ function filterSessions(query) {
 
   const countEl = document.getElementById('sessionCount');
   if (countEl) countEl.textContent = `${visible} session${visible !== 1 ? 's' : ''}`;
+
+  // A heading with nothing left under it is just noise.
+  document.querySelectorAll('.home-group').forEach(group => {
+    const shown = [...group.querySelectorAll('.session-card')]
+      .some(card => card.style.display !== 'none');
+    group.style.display = shown ? '' : 'none';
+  });
 
   const noResults = document.getElementById('noSearchResults');
   if (noResults) noResults.style.display = (anyVisible === 0 && q) ? 'block' : 'none';

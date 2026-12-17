@@ -177,7 +177,9 @@ img { max-width: 100%; }
 .btn:disabled { opacity: .55; cursor: default; transform: none; }
 
 .btn-yellow { background: var(--yellow); color: var(--yellow-ink); box-shadow: var(--sh-btn), var(--glow-yellow); }
-.btn-green  { background: var(--green); box-shadow: var(--sh-btn), var(--glow-green); }
+/* Dark ink on the green: white on it was about 2:1, and unreadable in
+   the small pixel font. */
+.btn-green  { background: var(--green); color: #03240f; box-shadow: var(--sh-btn), var(--glow-green); }
 .btn-red    { background: var(--red); }
 .btn-blue   { background: var(--blue); }
 .btn-gray   { background: var(--card); color: var(--ink); }
@@ -548,10 +550,12 @@ img { max-width: 100%; }
 }
 .standings-table tr:last-child td { border-bottom: none; }
 
-/* Podium stripes */
-.standings-table tr.rank-1 td { box-shadow: inset 4px 0 0 var(--yellow); background: rgba(255, 208, 37, .05); }
-.standings-table tr.rank-2 td { box-shadow: inset 4px 0 0 #aab4d4; }
-.standings-table tr.rank-3 td { box-shadow: inset 4px 0 0 #d08a4e; }
+/* Podium stripes: one accent down the left edge of the row. (An inset
+   shadow on every cell drew a bar in front of each column.) */
+.standings-table tr.rank-1 td { background: rgba(255, 208, 37, .05); }
+.standings-table tr.rank-1 td:first-child { box-shadow: inset 4px 0 0 var(--yellow); }
+.standings-table tr.rank-2 td:first-child { box-shadow: inset 4px 0 0 #aab4d4; }
+.standings-table tr.rank-3 td:first-child { box-shadow: inset 4px 0 0 #d08a4e; }
 
 .rank-badge {
   display: inline-flex;
@@ -571,6 +575,9 @@ img { max-width: 100%; }
 .rank-3 .rank-badge { background: #d08a4e; color: #2b1300; }
 
 .player-name { font-weight: 700; overflow-wrap: anywhere; }
+/* In a table "anywhere" lets the column shrink until a name splits in
+   the middle of a word; break-word only splits a word that cannot fit. */
+.standings-table .player-name, .data-table .player-name { overflow-wrap: break-word; }
 .kart-icon { margin-right: 4px; }
 .points-cell { color: var(--yellow); font-weight: 800; white-space: nowrap; }
 .points-cell .pts-label { font-size: 10px; color: var(--mut); font-weight: 400; }
@@ -600,7 +607,8 @@ img { max-width: 100%; }
 .data-table tr:last-child td { border-bottom: none; }
 .data-table th.num, .data-table td.num { text-align: center; }
 .data-table a { color: inherit; }
-.data-table .row-first td { box-shadow: inset 4px 0 0 var(--yellow); background: rgba(255, 208, 37, .05); }
+.data-table .row-first td { background: rgba(255, 208, 37, .05); }
+.data-table .row-first td:first-child { box-shadow: inset 4px 0 0 var(--yellow); }
 
 /* Sub-header used inside stats session-breakdown cards */
 .mini-table th {
@@ -908,7 +916,9 @@ img { max-width: 100%; }
   font-size: 18px;
   cursor: pointer;
   line-height: 1;
-  padding: 4px 8px;
+  /* A thumb-sized target without making the header any taller. */
+  min-width: 40px; min-height: 40px; margin: -8px -10px -8px 0;
+  display: inline-flex; align-items: center; justify-content: center;
 }
 .modal-close:hover { color: var(--ink); transform: scale(1.2); }
 
@@ -971,6 +981,7 @@ img { max-width: 100%; }
 .form-hint { font-size: var(--fs-meta); color: var(--mut); margin-top: 6px; }
 .form-row { display: flex; gap: 8px; align-items: center; }
 .form-row .form-control { flex: 1; }
+.btn-row { flex-wrap: wrap; }
 .race-settings .form-group { flex: 1; min-width: 0; }
 
 .check-label {
@@ -1180,6 +1191,15 @@ img { max-width: 100%; }
 }
 @media (max-width: 880px) { .two-col { grid-template-columns: 1fr; } }
 .two-col > div { min-width: 0; }
+/* The session page in one column: races waiting for review, then the
+   standings, then the race list. Left in source order the standings
+   sat under every race of the night. */
+@media (max-width: 880px) {
+  .session-cols { display: flex; flex-direction: column; align-items: stretch; gap: 0; }
+  .session-cols > .main-col, .session-cols > .side-col { display: contents; }
+  .session-cols #pendingSection { order: -2; }
+  .session-cols .standings-block { order: -1; margin-bottom: 22px; }
+}
 
 /* ── Toasts ─────────────────────────────────────────────── */
 .toast-container {
@@ -1480,7 +1500,42 @@ img { max-width: 100%; }
   /* Columns a phone has no room for. Wide tables still scroll, but
      the ones that matter now fit. */
   .hide-sm { display: none !important; }
+
+  .data-table th, .data-table td { padding: 8px 6px; }
+  .data-table th { font-size: 10.5px; letter-spacing: .02em; }
+  .data-table th:first-child, .data-table td:first-child { padding-left: 10px; }
+  .track-cell { gap: 8px; }
+  .track-cell img { width: 40px; height: 28px; }
+
+  /* Steps on their own line, the buttons under them. */
+  .status-strip { gap: 8px; }
+  .strip-gap { flex: 0 0 100%; height: 0; }
+  .status-step { font-size: 8px; gap: 8px; }
+
+  /* The users table as one card per person: a row of dropdowns did not
+     fit, and collapsed to bare arrows. */
+  .users-table, .users-table tbody { display: block; }
+  .users-table thead { display: none; }
+  .users-table tr {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 12px;
+    padding: 14px 12px; border-bottom: 1px solid var(--line);
+  }
+  .users-table tr:last-child { border-bottom: 0; }
+  .users-table td { display: block; padding: 0 !important; border: 0; text-align: left; min-width: 0; }
+  .users-table .u-who { grid-area: 1 / 1; align-self: center; }
+  .users-table .u-del { grid-area: 1 / 2; justify-self: end; }
+  .users-table .u-access { grid-area: 2 / 1 / 3 / 3; }
+  .users-table .u-player { grid-area: 3 / 1; }
+  .users-table .u-admin { grid-area: 3 / 2; display: flex; align-items: center; gap: 10px; align-self: end; min-height: 44px; }
+  .users-table td[data-label]::before {
+    content: attr(data-label); display: block; margin-bottom: 4px;
+    font-family: var(--label-font); font-size: 11px; font-weight: 800;
+    text-transform: uppercase; letter-spacing: .05em; color: var(--mut);
+  }
+  .users-table .u-admin::before { order: 2; margin: 0; }
+  .users-table .form-control { width: 100%; }
 }
+.users-table input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--yellow); }
 
 /* ── Scrollbar ──────────────────────────────────────────── */
 ::-webkit-scrollbar { width: 10px; height: 10px; }
@@ -1497,6 +1552,7 @@ img { max-width: 100%; }
   font-family: var(--display-font); font-size: 10px; letter-spacing: 1px;
 }
 .status-step { color: var(--mut); display: inline-flex; align-items: center; gap: 10px; }
+.strip-gap { flex: 1; }
 .status-step.active { color: var(--yellow); text-shadow: 0 0 12px rgba(255, 208, 37, .5); }
 .status-step.done { color: var(--green-ink); }
 .status-step + .status-step::before { content: "»"; color: var(--line); font-size: 12px; }
@@ -1581,8 +1637,10 @@ img { max-width: 100%; }
 .group-foot a:hover { color: var(--ink); }
 
 /* Advancing-position highlight in the full standings tables */
-.standings-table tr.advance-row td { box-shadow: inset 4px 0 0 var(--green); background: rgba(23, 201, 100, .06); }
-.standings-table tr.advance-row.rank-1 td { box-shadow: inset 4px 0 0 var(--yellow); background: rgba(255, 208, 37, .05); }
+.standings-table tr.advance-row td { background: rgba(23, 201, 100, .06); }
+.standings-table tr.advance-row td:first-child { box-shadow: inset 4px 0 0 var(--green); }
+.standings-table tr.advance-row.rank-1 td { background: rgba(255, 208, 37, .05); }
+.standings-table tr.advance-row.rank-1 td:first-child { box-shadow: inset 4px 0 0 var(--yellow); }
 .advance-tag { font-family: var(--label-font); font-size: 10.5px; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; color: var(--green-ink); white-space: nowrap; }
 .tie-chip { color: var(--red); border-color: rgba(255, 59, 59, .5); font-size: 11px; }
 
@@ -1613,6 +1671,7 @@ img { max-width: 100%; }
 .tourney-backlink { margin: -2px 0 10px; text-align: center; }
 .tourney-backlink .chip {
   display: inline-block; text-decoration: none;
+  white-space: normal; max-width: 100%;
   color: var(--yellow); border-color: rgba(255, 208, 37, .5);
 }
 
@@ -1704,6 +1763,7 @@ img { max-width: 100%; }
 .rs-how.warn { color: var(--yellow); }
 .rs-open { font-family: var(--label-font); font-size: 11.5px; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; color: var(--mut); text-decoration: none; }
 .rs-open:hover { color: var(--ink); }
+.rs-open, .group-foot a { display: inline-block; padding: 9px 4px; margin: -9px -4px; }
 .rs-free { font-family: var(--display-font); font-size: 11px; color: var(--mut); line-height: 1.6; }
 .rs-move {
   font-family: var(--label-font); font-size: 11px; font-weight: 800;
@@ -1770,6 +1830,9 @@ body.role-viewer .round-table { pointer-events: none; }
 
 /* Viewers get tournament pages read-only: same controls hidden. */
 body.role-viewer .admin-only { display: none !important; }
+/* What a viewer (or the big screen) gets in place of a host's control. */
+.viewer-only { display: none; }
+body.role-viewer .viewer-only, :fullscreen .viewer-only { display: inline-block; }
 
 @media (max-width: 700px) {
   .bracket, .bracket.final-only { grid-template-columns: 1fr; }

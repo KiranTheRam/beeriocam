@@ -12,14 +12,14 @@
   <span class="status-step" data-step="group">GROUP STAGE</span>
   <span class="status-step" data-step="final">GRAND FINAL</span>
   <span class="status-step" data-step="complete">CHAMPION</span>
-  <span style="flex:1;"></span>
+  <span class="strip-gap"></span>
   <a class="btn btn-gray btn-nav" href="{{ url_for('tournament_recap', tournament_id=tournament.id) }}"
      title="The tournament at a glance: podium, awards, records, a shareable image">🎬 RECAP</a>
   <button class="btn btn-gray btn-nav admin-only" onclick="openEditTournamentModal()"
           title="Rename the tournament, change race counts, or fix a player name">
     ✏️ EDIT
   </button>
-  <a class="btn btn-gray btn-nav hide-sm"
+  <a class="btn btn-gray btn-nav"
      href="{{ url_for('tournament_dashboard', tournament_id=tournament.id) }}"
      title="A single-screen view for a monitor that sits idle while you play">
     📺 DASHBOARD

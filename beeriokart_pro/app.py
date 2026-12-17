@@ -619,6 +619,15 @@ def inject_user():
             'track_image': track_image_path}
 
 
+@app.errorhandler(404)
+def page_not_found(error):
+    """An address that leads nowhere gets a page that looks like the
+    rest of the app, with a way back, instead of Flask's bare one."""
+    if request.method != 'GET' or request.path.startswith(('/api/', '/static/')):
+        return jsonify({'error': 'Not found'}), 404
+    return render_template('notfound.html'), 404
+
+
 @app.route('/login')
 def login():
     """Cloudflare Access does the actual sign-in before a request ever
@@ -3643,13 +3652,26 @@ def _event_recap(conn, session_ids, canonical=None, ranking='points'):
         st['avg_points'] = (round(st['points'] / st['races'], 1)
                             if st['races'] else 0)
         table.append(st)
+    most_races = max((t['races'] for t in table), default=0)
+    for t in table:
+        # Same rule as the night's own leaderboard (planner.rank_night):
+        # under average ranking, one lucky race does not top the table.
+        t['provisional'] = bool(ranking == 'average'
+                                and t['races'] * 2 < most_races)
     if ranking == 'average':
-        table.sort(key=lambda t: (-t['avg_points'], -t['wins']))
+        # Averages compared to two places, as rank_night does, so the
+        # recap and the night page never disagree on a close call.
+        table.sort(key=lambda t: (
+            t['provisional'],
+            -(round(t['points'] / t['races'], 2) if t['races'] else 0),
+            -t['wins'], -t['points']))
     else:
         table.sort(key=lambda t: (-t['points'], -t['wins']))
+    for t in table:
+        t['score'] = (f"{t['avg_points']} avg" if ranking == 'average'
+                      else f"{t['points']} pts")
 
     awards = []
-    most_races = max((t['races'] for t in table), default=0)
 
     def award(icon, title, player, detail):
         awards.append({'icon': icon, 'title': title, 'player': player,
@@ -3713,12 +3735,43 @@ def _event_recap(conn, session_ids, canonical=None, ranking='points'):
         'race_count': len(races),
         'standings': table,
         'podium': table[:3],
+        'podium_from_final': False,
         'awards': awards,
         'records': records,
         'pb_count': len(pbs),
         'tracks': tracks,
         'ranking': ranking,
     }
+
+
+def _final_podium(conn, tournament_id, champion=''):
+    """The top three of a tournament's Grand Final, champion first, or
+    [] before the final has a confirmed race. A tournament is decided
+    by its final, so its recap podium comes from here and not from the
+    points of every heat added together: a finalist with a big group
+    stage could otherwise out-total the champion."""
+    final = conn.execute(
+        "SELECT id, players FROM sessions WHERE tournament_id = ? "
+        "AND stage = 'final'", (tournament_id,)).fetchone()
+    if not final:
+        return []
+    rows = conn.execute(
+        "SELECT * FROM races WHERE status = 'confirmed' AND session_id = ? "
+        "ORDER BY id", (final['id'],)).fetchall()
+    if not rows:
+        return []
+    standings = calculate_standings(
+        rows, canonical_players=json.loads(final['players'] or '[]'))
+    ranked = sorted(standings, key=lambda e: (
+        e[0].lower() != champion.lower() if champion else False,
+        -e[1]['points'], -e[1]['wins']))
+    podium = []
+    for name, st in ranked[:3]:
+        entry = dict(st)
+        entry['player'] = name
+        entry['score'] = f"{st['points']} pts in the final"
+        podium.append(entry)
+    return podium
 
 
 def _render_recap(recap, title, kicker, back_url, date='', champion=''):
@@ -3762,6 +3815,13 @@ def _tournament_recap(tournament_id, night):
     recap = _event_recap(conn, [r['id'] for r in sessions],
                          canonical=canonical,
                          ranking=trow['ranking'] if night else 'points')
+    champion = (trow['champion'] if not night
+                and trow['status'] == 'complete' else '')
+    if not night:
+        podium = _final_podium(conn, tournament_id, champion)
+        if podium:
+            recap['podium'] = podium
+            recap['podium_from_final'] = True
     conn.close()
     if night:
         return _render_recap(recap, trow['name'], 'CASUAL NIGHT RECAP',
@@ -3771,7 +3831,7 @@ def _tournament_recap(tournament_id, night):
         recap, trow['name'], 'TOURNAMENT RECAP',
         url_for('tournament_detail', tournament_id=tournament_id),
         date=(trow['created_at'] or '')[:10],
-        champion=trow['champion'] if trow['status'] == 'complete' else '')
+        champion=champion)
 
 
 @app.route('/nights/<int:night_id>/recap')

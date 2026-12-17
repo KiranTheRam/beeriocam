@@ -58,10 +58,10 @@
 </div>
 
 <!-- Two-column layout -->
-<div class="two-col">
+<div class="two-col session-cols">
 
   <!-- LEFT: Races list -->
-  <div>
+  <div class="main-col">
     <div id="pendingSection" {% if not pending_races %}style="display:none;"{% endif %}>
       <h2 class="section-title">📸 CAPTURED · NEEDS REVIEW</h2>
       <div id="pendingList">
@@ -165,11 +165,11 @@
 
             <div class="row-actions">
               {% if race.captured %}
-              <button class="btn btn-yellow btn-icon"
+              <button class="btn btn-gray btn-icon"
                       onclick="reopenRace({{ race.id }})"
                       title="Reopen for review (fix the read or the track)">✏️</button>
               {% else %}
-              <button class="btn btn-yellow btn-icon"
+              <button class="btn btn-gray btn-icon"
                       onclick="editRace({{ race.id }})"
                       title="Edit this race">✏️</button>
               {% endif %}
@@ -188,8 +188,10 @@
     </div>
   </div>
 
-  <!-- RIGHT: Standings -->
-  <div>
+  <!-- RIGHT: Standings. On a phone this block moves up, between the
+       races waiting for review and the race list. -->
+  <div class="side-col">
+    <div class="standings-block">
     <h2 class="section-title">🏆 STANDINGS</h2>
     <div class="card card-flush">
       <div class="table-scroll-card">
@@ -231,6 +233,7 @@
         </tbody>
       </table>
       </div>
+    </div>
     </div>
 
     <!-- Fastest lap tonight -->

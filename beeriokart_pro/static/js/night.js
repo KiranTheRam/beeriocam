@@ -35,7 +35,7 @@ function _nNow(table) {
     ? `<span class="chip progress-chip done">${table.race_count}/${table.races_target} ✓</span>`
     : `<span class="chip progress-chip">RACE ${race} OF ${table.races_target}</span>`;
   const pend = table.pending_count
-    ? `<a class="chip pending-chip" href="/sessions/${table.session_id}">` +
+    ? `<a class="chip pending-chip admin-only" href="/sessions/${table.session_id}">` +
       `${table.pending_count} TO REVIEW</a>` : '';
   let how;
   if (!table.capture) {
@@ -43,7 +43,7 @@ function _nNow(table) {
   } else if (table.watcher) {
     how = '<span class="watcher-badge">CAPTURE LIVE</span>';
   } else {
-    how = `<span class="rs-how warn">📸 Start the watcher on Switch ${table.switch}</span>`;
+    how = `<span class="rs-how warn admin-only">📸 Start the watcher on Switch ${table.switch}</span>`;
   }
   return `<div class="rs-slot now">` +
          `<div class="rs-slot-head"><span class="rs-tag">NOW</span>${prog}${pend}</div>` +
@@ -109,7 +109,7 @@ function renderNightSheet(o) {
   let html =
     `<div class="rs-headline rs-${o.action === 'next' ? 'advance' : o.action}">` +
     `<span class="rs-what">WHAT'S NEXT</span>` +
-    `<span class="rs-line">${esc(o.headline)}</span>${cta}</div>`;
+    `<span class="rs-line">${esc(spectatorLine(o.headline))}</span>${cta}</div>`;
 
   if (playing) {
     // One card per Switch that has a table now or gets one next round.
@@ -185,7 +185,7 @@ function renderNightRoster(o) {
            `<span class="player-name">${esc(p.name)}</span>` +
            `<span class="roster-rounds">${p.rounds} round${p.rounds === 1 ? '' : 's'}</span>` +
            `${state}<span class="roster-actions">${toggle}` +
-           `<button class="btn btn-yellow btn-icon admin-only" title="Fix the name" ` +
+           `<button class="btn btn-gray btn-icon admin-only" title="Fix the name" ` +
            `onclick="renameNightPlayer(${arg})">✏️</button></span></div>`;
   }).join('');
 }

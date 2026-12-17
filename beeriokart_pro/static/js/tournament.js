@@ -59,7 +59,7 @@ function _rsNow(heat, card, total) {
     : played >= heat.races_target ? ''
     : `<span class="chip progress-chip">RACE ${race} OF ${heat.races_target}</span>`;
   const pend = heat.pending_count
-    ? `<a class="chip pending-chip" href="/sessions/${heat.session_id}">` +
+    ? `<a class="chip pending-chip admin-only" href="/sessions/${heat.session_id}">` +
       `${heat.pending_count} TO REVIEW</a>` : '';
   // How this Switch's races reach the app.
   let how;
@@ -70,7 +70,7 @@ function _rsNow(heat, card, total) {
   } else if (heat.watcher) {
     how = `<span class="watcher-badge" data-watcher-sid="${heat.session_id}">CAPTURE LIVE</span>`;
   } else {
-    how = `<span class="rs-how warn">📸 Start the watcher on Switch ${card.num}</span>`;
+    how = `<span class="rs-how warn admin-only">📸 Start the watcher on Switch ${card.num}</span>`;
   }
   return `<div class="rs-slot now">` +
          `<div class="rs-slot-head"><span class="rs-tag">NOW</span>` +
@@ -111,8 +111,9 @@ function _rsCard(card, total) {
   for (const h of card.review || []) {
     body += `<div class="rs-slot next"><div class="rs-slot-head">` +
             `<span class="rs-heat">${esc(h.title)}</span>` +
-            `<a class="chip pending-chip" href="/sessions/${h.session_id}">` +
-            `${h.pending_count} TO REVIEW</a></div></div>`;
+            `<a class="chip pending-chip admin-only" href="/sessions/${h.session_id}">` +
+            `${h.pending_count} TO REVIEW</a>` +
+            `<span class="chip viewer-only">RESULTS PENDING</span></div></div>`;
   }
   return `<div class="rs-card${card.now ? '' : ' idle'}">` +
          `<div class="rs-card-head"><span>SWITCH ${card.num}</span>` +
@@ -138,7 +139,7 @@ function renderRunSheet(o) {
   }
   box.innerHTML =
     `<div class="rs-headline rs-${rs.action}"><span class="rs-what">WHAT'S NEXT</span>` +
-    `<span class="rs-line">${esc(rs.headline)}</span>${cta}</div>` +
+    `<span class="rs-line">${esc(spectatorLine(rs.headline))}</span>${cta}</div>` +
     `<div class="rs-grid">${rs.switches.map(c => _rsCard(c, o.switches)).join('')}</div>`;
   box.style.display = '';
 }

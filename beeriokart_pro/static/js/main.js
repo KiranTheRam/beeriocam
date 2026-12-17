@@ -94,7 +94,10 @@ function attachEventListeners() {
   const trackSearch = document.getElementById('trackSearch');
   if (trackSearch) {
     trackSearch.addEventListener('input', filterTrackDropdown);
-    trackSearch.addEventListener('focus', () => openDropdown());
+    // The list opens when someone reaches for it (a click, typing, the
+    // down arrow), not when the modal hands the field focus: opened
+    // that way it sat on top of the finishing order.
+    trackSearch.addEventListener('click', () => openDropdown());
     trackSearch.addEventListener('keydown', handleTrackSearchKey);
   }
 
@@ -272,6 +275,31 @@ function filterTrackDropdown() {
   openDropdown();
 }
 
+// Puts the cursor in the track search when a race modal opens, so a
+// keyboard can start typing. Skipped on touch screens, where it would
+// throw the keyboard over the form, and when the track is already set.
+function focusTrackSearch() {
+  const trackSearch = document.getElementById('trackSearch');
+  if (!trackSearch || trackSearch.value) return;
+  if (window.matchMedia('(pointer: coarse)').matches) return;
+  setTimeout(() => trackSearch.focus(), 50);
+}
+
+// Viewers can watch a tournament or a night but cannot act on it, so
+// the parts of the "what's next" line that ask the host to do
+// something are reworded for them. The sentences come from planner.py.
+function spectatorLine(text) {
+  if (!document.body.classList.contains('role-viewer')) return text;
+  const line = String(text || '')
+    .replace(/Review [^.]*\.\s*/g, '')
+    .replace('Advance to the Grand Final.', 'The Grand Final is next.')
+    .replace(/\s*A tie at the cut line needs your call\./, '')
+    .replace(/\s*Crown the champion\./, '')
+    .replace(/Start round (\d+)\./, 'Round $1 is next.')
+    .trim();
+  return line || 'The hosts are checking the last results.';
+}
+
 function openDropdown()  { document.getElementById('trackDropdownList')?.classList.add('open'); }
 function closeDropdown() { document.getElementById('trackDropdownList')?.classList.remove('open'); }
 
@@ -283,6 +311,7 @@ function handleTrackSearchKey(e) {
 
   if (e.key === 'ArrowDown') {
     e.preventDefault();
+    openDropdown();
     if (focused) focused.classList.remove('focused');
     idx = Math.min(idx + 1, visible.length - 1);
     if (visible[idx]) { visible[idx].classList.add('focused'); visible[idx].scrollIntoView({block:'nearest'}); }
@@ -1135,7 +1164,7 @@ function openRaceModal() {
   clearRaceOrder();
 
   document.getElementById('raceModal')?.classList.add('active');
-  setTimeout(() => trackSearch?.focus(), 50);
+  focusTrackSearch();
 }
 
 function closeRaceModal() {
@@ -1456,7 +1485,7 @@ function fillRaceModal({ title, button, places, dqs, pens, trackSlug, trackName 
   }
 
   document.getElementById('raceModal')?.classList.add('active');
-  setTimeout(() => trackSearch?.focus(), 50);
+  focusTrackSearch();
 }
 
 function reviewPendingRace(raceId) {
@@ -2166,7 +2195,7 @@ function rebuildRaceList(races) {
     // against its frame, one entered by hand is edited in place.
     const actions = row.querySelector('.row-actions');
     const edit = document.createElement('button');
-    edit.className = 'btn btn-yellow btn-icon';
+    edit.className = 'btn btn-gray btn-icon';
     edit.textContent = '✏️';
     if (race.captured) {
       edit.title = 'Reopen for review (fix the read or the track)';
