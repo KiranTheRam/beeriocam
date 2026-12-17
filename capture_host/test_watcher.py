@@ -384,10 +384,6 @@ def main():
     return 1 if failed else 0
 
 
-if __name__ == "__main__":
-    sys.exit(main())
-
-
 def test_auto_picks_any_capture_card_over_a_webcam():
     args = watch.build_parser().parse_args([])
     cases = [
@@ -398,6 +394,9 @@ def test_auto_picks_any_capture_card_over_a_webcam():
         # A no-name stick: the only device that is not a known webcam.
         (["FaceTime HD Camera", "USB2.0 PC CAMERA"], 1),
         (["OBS Virtual Camera", "Genki ShadowCast"], 1),
+        # A Linux laptop: metadata nodes leave gaps in the numbering.
+        (["ACER QHD User Facing: ACER QHD", None,
+          "Guermok USB3 Video: Guermok USB"], 2),
     ]
     for devices, want in cases:
         assert watch.resolve_device(args, devices) == (want, devices[want]), devices
@@ -417,3 +416,9 @@ def test_only_webcams_falls_back_to_the_first():
     args = watch.build_parser().parse_args([])
     devices = ["FaceTime HD Camera", "OBS Virtual Camera"]
     assert watch.resolve_device(args, devices) == (0, devices[0])
+    # A lone laptop camera is a webcam, not a no-name capture stick.
+    assert watch._is_webcam("ACER QHD User Facing: ACER QHD")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
