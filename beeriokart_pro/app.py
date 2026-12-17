@@ -3262,8 +3262,23 @@ def capture_race():
     # from lap timing rather than read off a panel) as needing review.
     needs_review = bool(data.get('needs_review'))
     status, race_num = 'proposed', 0
+    held_because = ''
     if auto_confirm and not missing and not unknown_track and not needs_review:
         status, race_num = 'confirmed', _next_race_number(conn, session_id)
+    elif auto_confirm:
+        # Say why auto-confirm let this one wait, on the race card and
+        # in the watcher's log.
+        reasons = []
+        if missing:
+            reasons.append(f"{', '.join(missing)} not read off the results")
+        if unknown_track:
+            reasons.append('track not recognised (pick it once and later '
+                           'races on it confirm themselves)')
+        if needs_review:
+            reasons.append(review_note.rstrip('.') if review_note
+                           else 'the watcher asked for a check')
+        held_because = 'Auto-confirm held this race: ' + '; '.join(reasons) + '.'
+        review_note = held_because[:300]
 
     cur = conn.execute(
         'INSERT INTO races (session_id, race_num, track_name, track_slug, '
@@ -3302,7 +3317,8 @@ def capture_race():
             pass
 
     return jsonify({'success': True, 'race_id': race_id,
-                    'status': status, 'missing_players': missing})
+                    'status': status, 'missing_players': missing,
+                    'held_because': held_because})
 
 
 # How long after posting the watcher may take a race back. Long enough

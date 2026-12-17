@@ -1711,3 +1711,35 @@ def test_database_uses_wal(client):
     finally:
         conn.close()
     assert mode == 'wal'
+
+
+def test_auto_confirm_says_why_it_held_a_race(client):
+    login(client)
+    sid = make_session(client)
+    beerio.set_setting('auto_confirm', '1')
+    hdrs = {'X-Capture-Token': 'testtoken'}
+    players = ['P One', 'P Two']
+    # One player missing off the panel.
+    r = client.post('/api/capture/race', headers=hdrs, json={
+        'session_id': sid, 'results': {'places': {'1st': players[0]}}})
+    held = r.get_json()['held_because']
+    assert r.get_json()['status'] == 'proposed'
+    assert held.startswith('Auto-confirm held this race:')
+    assert players[1] in held and 'not read' in held
+    # The watcher's own reason is passed on.
+    r = client.post('/api/capture/race', headers=hdrs, json={
+        'session_id': sid, 'needs_review': True,
+        'review_note': 'No results screen was read. The order comes '
+                       'from lap timing.',
+        'results': {'places': dict(zip(('1st', '2nd', '3rd', '4th'),
+                                       players))}})
+    assert 'lap timing' in r.get_json()['held_because']
+    pending = client.get(f'/sessions/{sid}/data').get_json()['pending']
+    assert all(p['review_note'].startswith('Auto-confirm held')
+               for p in pending)
+    # A clean capture still confirms with no reason.
+    r = client.post('/api/capture/race', headers=hdrs, json={
+        'session_id': sid, 'results': {'places': dict(
+            zip(('1st', '2nd', '3rd', '4th'), players))}})
+    assert r.get_json()['status'] == 'confirmed'
+    assert r.get_json()['held_because'] == ''

@@ -1587,7 +1587,9 @@ function pendingCardHTML(race) {
   const note = race.review_note
     ? `<div class="race-warn">⚠ ${esc(race.review_note)}</div>`
     : '';
+  // The held-for-review note already names who was not read.
   const missing = (race.missing_players || []).length
+      && !(race.review_note || '').startsWith('Auto-confirm held')
     ? `<div class="race-warn">⚠ not read: ${esc(race.missing_players.join(', '))}.
        Check before confirming</div>`
     : '';
