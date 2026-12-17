@@ -78,6 +78,17 @@ def _bootstrap():
         if install.returncode != 0:
             sys.exit("pip install failed - see the output above.")
 
+    # Race recording needs an ffmpeg. Nice to have, so a laptop that is
+    # offline on the night still starts without it.
+    import shutil
+    if shutil.which("ffmpeg") is None and subprocess.run(
+            [str(venv_python), "-c", "import imageio_ffmpeg"],
+            stderr=subprocess.DEVNULL).returncode != 0:
+        print("Installing ffmpeg for race recordings (one-time) ...")
+        subprocess.run([str(venv_python), "-m", "pip", "install", "--quiet",
+                        "--retries", "1", "--timeout", "10",
+                        "imageio-ffmpeg>=0.6"])
+
     env = dict(os.environ, BEERIOCAM_BOOTSTRAPPED="1")
     raise SystemExit(subprocess.call(
         [str(venv_python), str(_HERE / "watch.py"), *sys.argv[1:]], env=env))
@@ -760,6 +771,20 @@ class ClipRecorder:
             self.log(f"Clip saved: {self._path}")
 
 
+def frame_time(cap):
+    """When the frame just read was captured, on time.monotonic's clock.
+    V4L2 stamps frames itself; elsewhere now is the best there is."""
+    now = time.monotonic()
+    if sys.platform.startswith("linux"):
+        try:
+            stamp = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+        except Exception:
+            return now
+        if 0 <= now - stamp < 1:
+            return stamp
+    return now
+
+
 def no_display():
     """True when there is no desktop to open a preview window on.
 
@@ -821,6 +846,13 @@ def run_preview(cap, device_name, mirror, flow=None, ui=None):
     measured_fps = 0.0
     last_tick = time.perf_counter()
     recorder = ClipRecorder(log=say)
+    races = None
+    if flow and flow.lap_reader is not None:
+        from race_recorder import RaceRecorder
+        races = RaceRecorder(say, video_index=getattr(cap, "index", None),
+                             fps=cap.get(cv2.CAP_PROP_FPS),
+                             video_name=getattr(cap, "device_name", ""),
+                             audio_device=flow.record_audio_device)
 
     if flow:
         keys = "q/ESC quit   s shot   r capture now   u undo   v record"
@@ -876,6 +908,7 @@ def run_preview(cap, device_name, mirror, flow=None, ui=None):
                 break
             continue
         fail_streak = 0
+        captured_at = frame_time(cap)
         if flow and flow.status.startswith("capture device lost"):
             flow.status = "watching"
 
@@ -889,13 +922,16 @@ def run_preview(cap, device_name, mirror, flow=None, ui=None):
 
         if flow:
             flow.on_frame(frame)
+        if races:
+            races.update(frame, captured_at, flow)
 
         recorder.write(frame)
 
         if ui:
             ui.fps = measured_fps
             ui.mode_line = f"{frame.shape[1]}x{frame.shape[0]}"
-            ui.recording = recorder.recording
+            ui.recording = (recorder.recording
+                            or bool(races and races.recording))
             if ui.request_screenshot:
                 ui.request_screenshot = False
                 save_screenshot(frame, log=say)
@@ -929,8 +965,9 @@ def run_preview(cap, device_name, mirror, flow=None, ui=None):
             display = cv2.flip(display, 1)
 
         height, width = display.shape[:2]
-        name_line = device_name + ("   REC ●" if recorder.recording else "")
-        lines = [(name_line, (60, 60, 255)) if recorder.recording
+        rec = recorder.recording or bool(races and races.recording)
+        name_line = device_name + ("   REC ●" if rec else "")
+        lines = [(name_line, (60, 60, 255)) if rec
                  else name_line,
                  f"{width}x{height}   {measured_fps:4.1f} fps"]
         if flow:
@@ -964,6 +1001,8 @@ def run_preview(cap, device_name, mirror, flow=None, ui=None):
             break
 
     recorder.stop()
+    if races:
+        races.close()
     if ui:
         ui.stop.set()
 
@@ -1102,6 +1141,8 @@ def build_flow(config, client, session, args, log=print, follow=None):
                        save_captures=config.get("save_captures", True),
                        autodetect=not args.no_autodetect,
                        notify_sound=config.get("notify_sound", True),
+                       record_races=config.get("record_races", True),
+                       record_audio_device=config.get("record_audio_device", ""),
                        lap_reader=lap_reader,
                        track_scanner=TrackScanner(),
                        track_matcher=TrackMatcher(templates),
@@ -1182,6 +1223,9 @@ def build_parser():
     parser.add_argument("--check", action="store_true",
                         help="open the device, report the capture mode and "
                              "measured frame rate, then exit (no window)")
+    parser.add_argument("--check-recording", action="store_true",
+                        help="check that this machine can record races with "
+                             "sound, then exit (have the game making noise)")
     parser.add_argument("--device", type=int, metavar="N",
                         help="open capture device by index")
     parser.add_argument("--name", metavar="TEXT",
@@ -1250,6 +1294,18 @@ def main(argv=None):
         if args.formats:
             print_device_formats(index, device_name)
             return 0
+
+        if args.check_recording:
+            from config import DEFAULT_CONFIG_PATH
+            from race_recorder import check
+            try:
+                raw = json.loads(Path(args.config or DEFAULT_CONFIG_PATH)
+                                 .read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raw = {}
+            print(f"card:     [{index}] {device_name}")
+            return 0 if check(index, device_name,
+                              raw.get("record_audio_device", "")) else 1
 
         try:
             cap = DeviceLink(

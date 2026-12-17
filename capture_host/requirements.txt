@@ -4,4 +4,5 @@ pyobjc-framework-AVFoundation>=9.0; sys_platform == "darwin"
 requests>=2.31
 google-genai>=0.3
 anthropic>=2.20
+imageio-ffmpeg>=0.6
 textual>=1.0

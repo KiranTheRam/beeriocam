@@ -48,6 +48,7 @@ SETTINGS = [
     ("stable_seconds",  "Seconds still before capture", 0.25, 0.25, 5.0),
     ("notify_sound",    "Beep when a race posts", None, None, None),
     ("save_captures",   "Save captured frames", None, None, None),
+    ("record_races",    "Record every race to a video", None, None, None),
     ("show_preview",    "Show the preview window", None, None, None),
 ]
 DETECTOR_KEYS = {"stable_fraction", "stable_seconds"}
@@ -348,6 +349,7 @@ class DashboardScreen(Screen):
             detector[key] = getattr(flow.detector, key)
         data["notify_sound"] = flow.notify_sound
         data["save_captures"] = flow.save_captures
+        data["record_races"] = flow.record_races
         data["show_preview"] = self.app.ui.show_preview
         self.app.config_path.write_text(json.dumps(data, indent=2) + "\n",
                                         encoding="utf-8")
