@@ -17,6 +17,7 @@ env/
 
 # Capture artifacts
 capture_host/screenshots/
+capture_host/recordings/
 capture_host/watcher.log
 capture_host/outbox.json
 capture_host/outbox.tmp

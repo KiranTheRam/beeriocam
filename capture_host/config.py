@@ -52,6 +52,8 @@ def load_config(path=None):
     data["detector"] = {**_DETECTOR_DEFAULTS, **(data.get("detector") or {})}
     data.setdefault("save_captures", True)
     data.setdefault("notify_sound", True)
+    data.setdefault("record_races", True)
+    data.setdefault("record_audio_device", "")
     data.setdefault("show_preview", True)
     data.setdefault("lap_times", True)
     return data

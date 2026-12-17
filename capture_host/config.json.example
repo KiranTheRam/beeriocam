@@ -26,5 +26,6 @@
     "stable_seconds": 1.0
   },
   "save_captures": true,
-  "notify_sound": true
+  "notify_sound": true,
+  "record_races": true
 }

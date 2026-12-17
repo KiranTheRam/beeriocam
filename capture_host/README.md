@@ -335,6 +335,30 @@ The preview window shows the same essentials over the video:
 The `q` (quit), `s` (screenshot), `r` (capture now) and `u` (undo) keys
 work in both the dashboard and the preview window.
 
+### Race recordings
+
+Every race is recorded by itself into `recordings/`, from the countdown
+until a few seconds after the result is in, with the game sound from the
+capture card. Files are named by race id, Switch and track; the `.json`
+next to each says when GO! was and who raced, for lining clips up with
+other cameras. `ffmpeg` is installed by itself if the computer has none.
+Allow roughly 6 GB per hour of racing. Turn it off with "Record every race to a
+video" on the dashboard, or `"record_races": false` in `config.json`.
+
+Check each computer beforehand, with the game making noise:
+
+```
+python watch.py --check-recording
+```
+
+- It says whether the computer is fast enough and whether it hears the
+  game. If it cannot tell which sound device is the card's, it lists
+  them: put the right name in `config.json` as `"record_audio_device"`
+  (Windows and macOS). It never falls back to a microphone.
+- On macOS, allow the microphone prompt for your terminal app: that is
+  how macOS treats a capture card's sound.
+- On Linux, sound needs `arecord` (package `alsa-utils`).
+
 ### When things go wrong mid-night
 
 - **The app is unreachable** (Wi-Fi drop, the app restarting): races
@@ -360,6 +384,7 @@ work in both the dashboard and the preview window.
 | `--list` | List capture devices by name and exit. |
 | `--formats` | List the capture formats the selected device supports and exit (Windows only; use `--check`, or `v4l2-ctl` on Linux, elsewhere). |
 | `--check` | Open the device, report the capture mode and measured frame rate, then exit (no window). |
+| `--check-recording` | Check that this computer can record races with sound, then exit. |
 | `--device N` | Open capture device by index. |
 | `--name TEXT` | Open the first device whose name contains TEXT. |
 | `--backend NAME` | OpenCV capture backend. Default: `dshow` on Windows, `avfoundation` on macOS, `v4l2` on Linux. |

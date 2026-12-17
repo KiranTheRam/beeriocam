@@ -121,7 +121,7 @@ class CaptureFlow:
                  number_map=None, save_captures=True, autodetect=True,
                  notify_sound=True, log=print, lap_reader=None,
                  track_scanner=None, track_matcher=None, helper=None,
-                 poster=None):
+                 poster=None, record_races=True, record_audio_device=""):
         self.reader = reader
         self.client = client
         self.session = session            # dict: id, name, players;
@@ -133,6 +133,8 @@ class CaptureFlow:
         self.save_captures = save_captures
         self.autodetect = autodetect
         self.notify_sound = notify_sound
+        self.record_races = record_races  # both read by race_recorder.py
+        self.record_audio_device = record_audio_device
         self.log = log                    # message sink (terminal or TUI)
         self.status = "watching"          # shown on the preview overlay
         self.last_posted = None           # {"places", "race_id", "at"}

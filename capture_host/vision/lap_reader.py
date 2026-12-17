@@ -176,6 +176,11 @@ class LapReader:
         return self._race(gray, t)
 
     @property
+    def counting_down(self):
+        """Chips are up, GO! has not been seen yet."""
+        return self.in_race and self._go_wait is not None
+
+    @property
     def paused(self):
         return self._hidden_since is not None
 
