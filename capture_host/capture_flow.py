@@ -599,6 +599,12 @@ class CaptureFlow:
               needs_review=False, via="colour", review_note=""):
         """Encode the frame and track crop and hand one race to the
         poster. Returns at once; _drain_posted reports how it went."""
+        if needs_review:
+            why = {"Claude": "Claude read the results because the colour "
+                             "reader could not. Check the order.",
+                   "lap timing": "No results screen was read. The order "
+                                 "comes from lap timing."}.get(via)
+            review_note = " ".join(x for x in (why, review_note) if x)
         if (self.last_posted
                 and results["places"] == self.last_posted["places"]
                 and (time.monotonic() - self.last_posted["at"]
@@ -709,6 +715,8 @@ class CaptureFlow:
                 else:
                     self.log(f"  posted -> proposed race id {race_id}. "
                              "Review it in the app.")
+                    if detail.get("held_because"):
+                        self.log(f"  {detail['held_because']}")
             elif kind == "retrying":
                 if mine:
                     last["state"] = "queued"

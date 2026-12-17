@@ -101,7 +101,7 @@
               {% if race.review_note %}
                 <div class="race-warn">⚠ {{ race.review_note }}</div>
               {% endif %}
-              {% if race.missing_players %}
+              {% if race.missing_players and not race.review_note.startswith('Auto-confirm held') %}
                 <div class="race-warn">
                   ⚠ not read: {{ race.missing_players | join(', ') }}. Check before confirming
                 </div>
