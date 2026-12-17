@@ -12,7 +12,10 @@ When advancing, pick the Switch and confirm the final race count alongside
 the controller order. Existing tournaments keep their original race counts.
 
 Open **Dashboard** on a tournament to pin it, or use `/dashboard` to follow
-the newest one. Select a race number or previous winner for results.
+the newest one. The display updates automatically. Desktop shows the live
+panels and every confirmed race on one screen. On phones they stack
+vertically. Each results table lists tracks in race order, with each
+driver's finish and points earned or DQ in controller order.
 The starting grid shows each finalist’s heat stats until the first confirmed
 final race. Only final points count toward the championship.
 

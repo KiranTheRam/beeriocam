@@ -40,8 +40,7 @@ function racePips(block) {
   for (let i = 1; i <= count; i++) {
     const race = block.races.find(r => r.race_num === i);
     if (race) {
-      const label = esc(`${race.heat} · Race ${i} · ${race.track}`);
-      html += `<button class="pip" data-race="${race.id}" aria-label="${label}" title="${label}">${i}</button>`;
+      html += `<span class="pip scored">${i}</span>`;
     } else {
       const review = pending > 0;
       if (review) pending--;
@@ -61,10 +60,10 @@ function banner(race, block) {
   const winner = raceWinner(race);
   const label = race.session_id === block.session_id ? '' : race.heat + ' · ';
   const art = race.has_art ? `<img alt="" src="${esc(race.image_url)}">` : '';
-  return `<button class="finish" data-race="${race.id}" aria-haspopup="dialog">
+  return `<div class="finish">
     ${art}<span class="finish-copy"><span class="eyebrow">${esc(label)}Race ${race.race_num} · ${winner ? 'Winner' : 'Result'}</span>
-    <strong>${winner ? esc(winner.player) : 'View results'}</strong>
-    <span class="course">${esc(race.track)}</span></span></button>`;
+    <strong>${winner ? esc(winner.player) : 'No winner'}</strong>
+    <span class="course">${esc(race.track)}</span></span></div>`;
 }
 
 // Rank, tiebreaks and wildcard selection come from the tournament planner.
@@ -140,17 +139,38 @@ function winCount(row) {
   return `${row.wins} win${row.wins === 1 ? '' : 's'}`;
 }
 
-function raceLog(races, title) {
-  if (!races.length) return '';
-  return `<section class="race-log"><h2>${title}</h2>
-    ${races.map(race => {
-      const winner = raceWinner(race);
-      const stage = race.heat === 'GRAND FINAL' ? 'Final' : race.heat;
-      return `<button class="log-entry" data-race="${race.id}" aria-haspopup="dialog">
-        <span class="eyebrow">${esc(stage)} · R${race.race_num}</span>
-        <span>${esc(race.track)}</span><strong>${winner ? esc(winner.player) : 'Results'}</strong>
-        <span aria-hidden="true">↗</span></button>`;
-    }).join('')}</section>`;
+// One column per racer keeps every result visible, even for a six-race heat.
+// Keep controller order stable as the live standings move around.
+function scorecard(block) {
+  if (!block.races.length) return '';
+  const names = [...new Set([...block.players, ...block.races.flatMap(r => r.places.map(p => p.player))])];
+  const label = block.label ? 'Group ' + esc(block.label) : 'Grand Final';
+  return `<table class="scorecard" aria-label="${label} results">
+    <thead><tr><th scope="col">${label} · Results</th>
+      ${names.map(name => `<th scope="col">${esc(name)}</th>`).join('')}
+    </tr></thead>
+    <tbody>${block.races.map(race => `<tr data-result="${race.id}">
+      <th scope="row"><span>R${race.race_num}</span>${esc(race.track)}</th>
+      ${names.map(name => {
+        const p = race.places.find(p => p.player === name);
+        if (!p) return '<td>–</td>';
+        const place = parseInt(p.place, 10);
+        const style = p.dq ? 'dq' : place === 1 ? 'win' : '';
+        return `<td class="${style}">${place ? '#' + place : esc(p.place)} <b>${p.dq ? 'DQ' : '+' + p.points}</b></td>`;
+      }).join('')}</tr>`).join('')}</tbody>
+  </table>`;
+}
+
+function renderHeats(o) {
+  const results = byId('heatResults');
+  const played = o.groups.filter(g => g.races.length);
+  results.hidden = !played.length;
+  results.dataset.count = played.length;
+  const html = played.map(scorecard).join('');
+  if (results._markup !== html) {
+    results.innerHTML = html;
+    results._markup = html;
+  }
 }
 
 function finalBoard(block) {
@@ -184,32 +204,25 @@ function renderFinal(main, o, previous) {
   lane.dataset.switch = final.switch;
   const side = main.querySelector('aside');
   const result = latest([final]);
-  const recent = heats(o).flatMap(b => b.races)
-    .sort((a, b) => b.order_key.localeCompare(a.order_key));
   let left, right;
   if (o.status === 'complete') {
     left = podium(o);
-    right = raceLog(final.races.slice().reverse(), 'Final race winners');
+    right = scorecard(final);
   } else {
     left = laneHeader(o.run_sheet.switches[0], final, true);
     if (!result) {
       left += startingGrid(o);
-      right = raceLog(recent.slice(0, 6), 'Latest heat winners') ||
+      const lastHeat = latest(o.groups);
+      right = banner(lastHeat, final) +
         `<section class="format"><h2>Grand Final</h2><strong>${final.races_target} races</strong>
           <p>Most points wins the title. Race wins break a points tie.</p></section>`;
     } else {
-      left += banner(result, final) +
-        raceLog(recent.filter(r => r.id !== result.id).slice(0, 3), 'Previous winners');
+      left += banner(result, final) + scorecard(final);
       right = finalBoard(final);
     }
   }
   updateLane(lane, left, result, previous);
   updateLane(side, right, result, previous);
-}
-
-function resultList(race) {
-  return `<ol class="placings">${race.places.map(p => `<li><span>${esc(p.place)}</span>
-    <strong>${esc(p.player)}</strong><b>${p.dq ? 'DQ' : '+' + p.points}</b></li>`).join('')}</ol>`;
 }
 
 function podium(o) {
@@ -235,17 +248,13 @@ function podium(o) {
 }
 
 function updateLane(el, html, race, previous) {
-  // Keep the other console's in-flight animation and keyboard focus intact.
+  // Keep the other console's in-flight animation intact.
   if (el._markup === html) return;
   const oldBoard = el.querySelector('.standings');
   const positions = new Map(Array.from(el.querySelectorAll('.standing'),
     row => [row.dataset.player, row.getBoundingClientRect().top]));
-  const focus = el.contains(document.activeElement) ? document.activeElement : null;
   el.innerHTML = html;
   el._markup = html;
-  if (focus?.dataset.race) {
-    el.querySelector(`.${focus.classList[0]}[data-race="${focus.dataset.race}"]`)?.focus({preventScroll: true});
-  }
   if (reduceMotion.matches) return;
   const champion = el.querySelector('.podium');
   if (champion) {
@@ -334,29 +343,15 @@ function renderFoot(o) {
   const progress = byId('dashProgress');
   progress.querySelector('span').textContent = `${o.races_done} / ${o.races_total} races`;
   progress.querySelector('i').style.width = `${Math.min(100, o.races_done / o.races_total * 100)}%`;
-  byId('history').hidden = !o.last_race;
-}
-
-function showRace(id) {
-  const block = heats(tournament).find(b => b.races.some(r => r.id === id));
-  const dialog = byId('raceDialog');
-  if (!block) { dialog.close(); return; }
-  const race = block.races.find(r => r.id === id);
-  byId('dashRace').innerHTML = heats(tournament).flatMap(b => b.races).map(r =>
-    `<option value="${r.id}" ${r.id === id ? 'selected' : ''}>${esc(r.heat)} · R${r.race_num} · ${esc(r.track)}</option>`).join('');
-  const detail = byId('raceDetail');
-  detail.innerHTML = `<div class="last-result"><h2>${esc(race.track)}</h2>${resultList(race)}</div>`;
-  if (!dialog.open) dialog.showModal();
 }
 
 function apply(data) {
   const o = data.tournament;
   const previous = tournament?.id === o?.id ? tournament : null;
-  const dialog = byId('raceDialog');
-  if (!previous) dialog.close();
   byId('dashEmpty').hidden = !!o;
   byId('dashMain').hidden = byId('dashFoot').hidden = !o;
   if (!o) {
+    byId('heatResults').hidden = true;
     tournament = null;
     document.title = byId('dashName').textContent = 'Beerio Kart Pro';
     byId('dashStage').textContent = '';
@@ -373,10 +368,38 @@ function apply(data) {
     o.groups.every(g => g.advance_slots === 2) ? 'Top two advance' : 'Top two · Winner only in pairs';
   const subtitle = o.status === 'group' ? (o.run_sheet.action === 'advance' ? 'Grand Final up next' : rules) : '';
   byId('dashStage').innerHTML = `<strong>${stage[o.status]}</strong>${subtitle ? `<span>${subtitle}</span>` : ''}`;
+  renderHeats(o);
   renderMain(o, previous);
   renderFoot(o);
+  fitLabels();
   tournament = o;
-  if (dialog.open) showRace(Number(byId('dashRace').value));
+}
+
+// There is no hover or detail view on the monitor. Shrink only labels
+// that would otherwise be cut off, measuring after the display fonts load.
+function fitLabels() {
+  const labels = document.querySelectorAll(
+    '#dashName, .finish-copy > *, .standing strong, .starter strong, .step strong, ' +
+    '.podium h2, .up-next div > span, .scorecard th, #dashFast strong, #dashFast span:last-child');
+  for (const el of labels) {
+    el.style.fontSize = '';
+    el.classList.remove('wrap-name');
+  }
+  const sizes = [];
+  for (const el of labels) {
+    if (!el.clientWidth || el.scrollWidth <= el.clientWidth) continue;
+    const style = getComputedStyle(el);
+    const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+    const scale = (el.clientWidth - padding) / (el.scrollWidth - padding);
+    // Allow two lines for long driver names without growing every race row.
+    const wrap = scale < .8 && el.matches('thead th:not(:first-child)');
+    const ratio = wrap ? Math.min(.9, scale * 1.8) : scale * .96;
+    sizes.push({el, wrap, size: parseFloat(style.fontSize) * ratio});
+  }
+  for (const {el, wrap, size} of sizes) {
+    el.classList.toggle('wrap-name', wrap);
+    el.style.fontSize = size + 'px';
+  }
 }
 
 // Two finishes can trigger overlapping live updates. An older response
@@ -417,8 +440,7 @@ function tick() {
     now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
-// Keep the monitor awake and the cursor out of the way. Both best
-// effort: the wake lock needs HTTPS and a visible tab.
+// The wake lock needs HTTPS and a visible tab.
 async function keepAwake() {
   try {
     if ('wakeLock' in navigator && document.visibilityState === 'visible') {
@@ -427,14 +449,9 @@ async function keepAwake() {
   } catch (_) { /* not supported or not allowed */ }
 }
 
-let _cursorTimer = null;
-function wakeCursor() {
-  document.body.classList.remove('dash-hide-cursor');
-  clearTimeout(_cursorTimer);
-  _cursorTimer = setTimeout(() => document.body.classList.add('dash-hide-cursor'), 3000);
-}
-
 document.addEventListener('DOMContentLoaded', () => {
+  new ResizeObserver(fitLabels).observe(byId('dash'));
+  document.fonts.addEventListener('loadingdone', fitLabels);
   tick();
   setInterval(tick, 15000);
   poll();
@@ -442,18 +459,4 @@ document.addEventListener('DOMContentLoaded', () => {
   window.onLiveChange?.(poll);
   keepAwake();
   document.addEventListener('visibilitychange', keepAwake);
-  document.addEventListener('mousemove', wakeCursor);
-  wakeCursor();
-  byId('history').addEventListener('click', () => showRace(tournament.last_race.id));
-  byId('closeHistory').addEventListener('click', () => byId('raceDialog').close());
-  byId('dashRace').addEventListener('change', e => showRace(Number(e.target.value)));
-  byId('dashMain').addEventListener('click', e => {
-    const button = e.target.closest('[data-race]');
-    if (button) showRace(Number(button.dataset.race));
-  });
-  document.addEventListener('dblclick', e => {
-    if (e.target.closest('button, select, dialog')) return;
-    if (document.fullscreenElement) document.exitFullscreen?.();
-    else document.documentElement.requestFullscreen?.();
-  });
 });

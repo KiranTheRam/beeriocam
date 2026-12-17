@@ -20,25 +20,17 @@
       <div class="dash-clock"><span id="dashConn">LIVE</span><time id="dashClock"></time></div>
     </header>
     <main id="dashMain" hidden></main>
+    <section id="heatResults" aria-label="Heat results" hidden></section>
     <footer id="dashFoot" hidden>
       <div id="watchers" aria-label="Watcher health" role="status"></div>
       <div id="dashFast"></div>
       <div id="dashProgress"><span></span><div><i></i></div></div>
-      <button id="history" type="button" aria-haspopup="dialog">Race history <span aria-hidden="true">↗</span></button>
     </footer>
     <div class="dash-empty" id="dashEmpty">
       <span class="insert-coin">INSERT COIN</span>
       <p id="dashEmptyMsg">Loading tournament…</p>
     </div>
   </div>
-  <dialog id="raceDialog" aria-label="Race history">
-    <div class="history-head">
-      <select id="dashRace" aria-label="Race results"></select>
-      <button type="button" id="closeHistory">Back to live</button>
-    </div>
-    <div id="raceDetail"></div>
-  </dialog>
-
   <script src="{{ url_for('static', filename='js/live.js') }}"></script>
   <script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
 </body>

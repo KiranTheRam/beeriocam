@@ -65,16 +65,16 @@ def test_concurrent_dashboard_updates(client, browser_page):
     assert page.locator('#dashFast b').inner_text() == '1:03.5'
     assert page.locator('.celebrate strong').all_text_contents() == ['A3', 'B3']
     assert page.locator('.standing .up').count() >= 2
-    page.locator('.finish').first.click()
-    pinned = page.locator('#dashRace').input_value()
+    assert page.locator('.scorecard tbody tr').count() == 4
+    assert page.locator('.scorecard').first.locator('.win').all_text_contents() == [
+        '#1 +15', '#1 +15']
 
     # Advancing one console must leave the other and history intact.
     page.evaluate("window.other = document.querySelectorAll('.finish')[1]")
     add_race(client, a, ['A2', 'A3', 'A1', 'A4'])
     page.evaluate('poll()')
     assert page.evaluate("window.other === document.querySelectorAll('.finish')[1]")
-    assert page.locator('#dashRace').input_value() == pinned
-    page.locator('#closeHistory').click()
+    assert page.locator('.scorecard tbody tr').count() == 5
     assert page.locator('.lane-head strong').all_text_contents() == ['Group C', 'Group B']
     assert 'GROUP A' in page.locator('.finish').first.text_content()
 
@@ -101,16 +101,16 @@ def test_grand_final_dashboard(client, browser_page):
     page.wait_for_selector('.starter')
     assert page.locator('.starter strong').all_text_contents() == final['players']
     assert '30 pts' in page.locator('.starter').first.inner_text()
-    assert page.locator('.log-entry').count() == 4
-    page.locator('.log-entry').first.click()
-    assert page.locator('#raceDetail h2').inner_text().lower() == 'sunset circuit'
-    page.click('#closeHistory')
+    assert page.locator('#heatResults tbody tr').count() == 4
+    assert 'Sunset Circuit' in page.locator('#heatResults').inner_text()
     rid = capture(client, sid, {'1st': 'Maya', '2nd': 'Alex', '3rd': 'Ishaan', '4th': 'Dylan'})
     page.evaluate('poll()')
     assert page.locator('.starter').count() == 4
     confirm(client, sid, rid, 'Summit Pass')
     page.evaluate('poll()')
     assert page.locator('.standings').count() == 1
+    assert page.locator('#dashMain .scorecard td').all_text_contents() == [
+        '#1 +15', '#4 +8', '#3 +10', '#2 +12']
     assert page.locator('.standing').count() == 4
     assert page.locator('#dashMain').locator('.starter, .placings, .curve').count() == 0
     add_race(client, sid, ['Dylan', 'Maya', 'Alex', 'Ishaan'], 'Harbor Loop')
@@ -124,13 +124,61 @@ def test_grand_final_dashboard(client, browser_page):
     page.evaluate('poll()')
     assert page.locator('.podium h2').inner_text() == 'Maya'
     assert page.locator('.podium.celebrate .crown').count() == 1
-    assert page.locator('.log-entry').count() == 4
+    assert page.locator('aside tbody tr').count() == 4
+    assert page.locator('#heatResults tbody tr').count() == 4
     page.emulate_media(reduced_motion='reduce')
     page.set_viewport_size({'width': 375, 'height': 812})
     page.reload()
     page.wait_for_selector('.podium')
     assert page.locator('.celebrate').count() == 0
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+
+def test_every_race_fits_on_desktop(client, browser_page):
+    page, base = browser_page
+    page.emulate_media(reduced_motion='reduce')
+    tid = make_tournament(client, groups=named_groups(4, 4, 4, 4), races=6,
+                          switches=4, capture_switches=4).get_json()['id']
+    url = f'/tournaments/{tid}'
+    groups = tdata(client, tid)['groups']
+    tracks = ['Riverside Park', 'Sunset Circuit', "DK’s Jungle Parkway (N64)",
+              'Harbor Loop', 'Maple Treeway', 'Moonlight Road']
+    for group in groups:
+        for track in tracks:
+            add_race(client, group['session_id'], group['players'], track)
+    page.goto(base + url + '/dashboard')
+    page.wait_for_selector('.scorecard')
+    page.evaluate('document.fonts.ready')
+
+    def check_desktop(races):
+        assert page.locator('[data-result]').count() == races
+        assert page.locator('button, a, dialog, select, input, [tabindex]').count() == 0
+        for width, height in [(1280, 720), (1024, 768), (1920, 1080), (1080, 1920), (1536, 610)]:
+            page.set_viewport_size({'width': width, 'height': height})
+            # Chrome may settle the viewport and container queries on different frames.
+            page.wait_for_function("""() => {
+              const panels = document.querySelectorAll(
+                'html, .lane, aside, .podium, .standings, .standing, .scorecard th, .scorecard td');
+              return Array.from(panels).every(el =>
+                el.clientHeight > 0 && el.scrollWidth <= el.clientWidth + 1 &&
+                el.scrollHeight <= el.clientHeight + 1);
+            }""", timeout=2500)
+
+    check_desktop(24)
+    finalists = [group['players'][0] for group in groups]
+    client.post(url + '/advance', json={'players': finalists, 'switch': 3})
+    sid = tdata(client, tid)['final']['session_id']
+    for track in tracks:
+        add_race(client, sid, finalists, track)
+    page.evaluate('poll()')
+    check_desktop(30)
+    client.post(url + '/complete', json={})
+    page.evaluate('poll()')
+    check_desktop(30)
+    page.set_viewport_size({'width': 375, 'height': 812})
+    page.wait_for_function('document.documentElement.scrollHeight > innerHeight')
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    assert page.locator('[data-result]').count() == 30
 
 
 def test_tournament_race_settings(client, browser_page):
