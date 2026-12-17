@@ -2,6 +2,8 @@
 const POLL_MS = 5000;
 let _dLastJson = null;
 let tournament = null;
+// Switches whose watcher has checked in while this page was open.
+const seenWatchers = new Set();
 const byId = id => document.getElementById(id);
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -26,6 +28,15 @@ function rows(block) {
 function seat(block, name) {
   const n = block.players.indexOf(name) + 1;
   return n ? `<span class="seat seat-${n}">P${n}</span>` : '';
+}
+
+function level(a, b) {
+  return !!a && !!b && a.points === b.points && a.wins === b.wins;
+}
+
+// Players level on points and wins share the higher place.
+function rankOf(ranked, i) {
+  return ranked.findIndex(r => level(r, ranked[i])) + 1;
 }
 
 function latest(blocks) {
@@ -73,7 +84,6 @@ function groupStandings(block, o) {
   const slots = block.advance_slots || 0;
   const cut = ranked[slots - 1];
   const wildcard = slots && o.qualifiers.find(q => q.wildcard);
-  const tie = (a, b) => a && b && a.points === b.points && a.wins === b.wins;
   return `<div class="standings" data-session="${block.session_id}">
     <div class="board-head eyebrow"><span>${block.race_count ? 'Standings' : 'Controller order'}</span><span>Pts</span></div>` +
     ranked.map((r, i) => {
@@ -83,7 +93,7 @@ function groupStandings(block, o) {
       const move = delta ? `<span class="move ${delta > 0 ? 'up' : 'down'}">${delta > 0 ? '▲' : '▼'}${Math.abs(delta)}</span>` : '';
       let note = '', style = '';
       if (scored && slots) {
-        if ((block.tie && tie(r, cut)) || (i === 1 && wildcard?.tie && tie(r, wildcard))) {
+        if ((block.tie && level(r, cut)) || (i === 1 && wildcard?.tie && level(r, wildcard))) {
           note = 'Tie'; style = 'tied';
         } else if (i < slots || (i === slots && wildcard?.player === r.player && wildcard.group === block.label)) {
           note = i >= slots ? 'Wild card' : block.done ? 'Qualified' : 'Advancing';
@@ -94,20 +104,25 @@ function groupStandings(block, o) {
         }
       }
       return `<div class="standing ${style}" data-player="${esc(r.player)}">
-        <span class="rank">${scored ? i + 1 : '–'}</span>${seat(block, r.player)}
+        <span class="rank">${scored ? rankOf(block.standings, i) : '–'}</span>${seat(block, r.player)}
         <strong>${esc(r.player)}</strong>${move}
         <span class="note">${note}</span><b>${r.points}</b>
       </div>`;
     }).join('') + '</div>';
 }
 
-function laneHeader(card, block, final = false) {
+function laneHeader(o, card, block) {
   const played = block.race_count + block.pending_count;
   const status = block.done ? 'Finished' : played >= block.races_target ? 'In review'
     : `Race ${played + 1} of ${block.races_target}`;
+  // Only a feed that was up and then dropped counts as lost. A Switch
+  // still waiting for its watcher shows in the footer alone.
+  const watcher = o.watchers.find(w => w.switch === card.num);
+  const lost = watcher?.state === 'offline' && seenWatchers.has(card.num) &&
+               played < block.races_target;
   return `<header class="lane-head"><h2>Switch ${card.num}</h2>
-    <strong>${final ? 'Grand Final' : 'Group ' + esc(block.label)}</strong>
-    <span class="race-count">${status}</span>
+    <strong>${block === o.final ? 'Grand Final' : 'Group ' + esc(block.label)}</strong>
+    <span class="race-count${lost ? ' lost' : ''}">${lost ? 'Capture offline' : status}</span>
     ${racePips(block)}</header>`;
 }
 
@@ -119,20 +134,21 @@ function groupLane(o, card, result) {
   const next = card.next[0];
   const roster = next ? `<div class="up-next"><span class="eyebrow">Up next · ${esc(next.title)}</span>
     <div>${next.players.map(p => `<span>${seat(next,p)}${esc(p)}</span>`).join('')}</div></div>` : '';
-  return laneHeader(card, block) + banner(result, block) + groupStandings(block, o) + roster;
+  return laneHeader(o, card, block) + banner(result, block) + groupStandings(block, o) + roster;
 }
 
 // Show the host's actual picks in controller order, including any tiebreak overrides.
 function startingGrid(o) {
+  const {players, races_target: count} = o.final;
   return `<section class="grid-list"><h2>Starting grid</h2>
-    ${o.final.players.map(name => {
+    <div class="grid-slots" data-count="${players.length}">${players.map((name, i) => {
       const group = o.groups.find(g => g.players.includes(name));
       const score = group?.standings.find(r => r.player === name);
-      return `<div class="starter">${seat(o.final, name)}<strong>${esc(name)}</strong>
-        ${group ? `<span>Group ${esc(group.label)}</span>` : ''}
-        ${score ? `<b>${score.points} pts · ${winCount(score)}</b>` : ''}</div>`;
-    }).join('')}
-    <p>Everyone starts the final on zero points.</p></section>`;
+      return `<div class="starter starter-${i + 1}">${seat(o.final, name)}<strong>${esc(name)}</strong>
+        ${group ? `<span class="form">Group ${esc(group.label)}${
+          score ? ` · <b>${score.points} pts · ${winCount(score)}</b>` : ''}</span>` : ''}</div>`;
+    }).join('')}</div>
+    <p><b>${count} races.</b> Everyone starts on zero. Most points wins the title, and race wins break a tie.</p></section>`;
 }
 
 function winCount(row) {
@@ -175,23 +191,22 @@ function renderHeats(o) {
 
 function finalBoard(block) {
   const [leader, second] = block.standings;
-  const sharesLead = row => row && row.points === leader.points && row.wins === leader.wins;
-  const tiedLead = sharesLead(second);
+  const tiedLead = level(leader, second);
   return `<section class="standings" data-session="${block.session_id}">
     <h2>Championship standings</h2>
     <p>${block.race_count} of ${block.races_target} final races scored</p>
     ${rows(block).map((row, i) => {
       const scored = i < block.standings.length;
       const gap = scored ? leader.points - row.points : 0;
-      const tied = scored && tiedLead && sharesLead(row);
+      const tied = scored && tiedLead && level(leader, row);
       const status = !scored ? 'Unscored' : tied ? 'Tied for lead' : !i ? 'Leader'
         : gap ? `${gap} pt${gap === 1 ? '' : 's'} back` : 'Behind on wins';
       const width = leader?.points ? 100 * row.points / leader.points : 0;
       return `<div class="standing ${tied ? 'tied' : scored && !i ? 'through' : ''}" data-player="${esc(row.player)}">
-        <span class="rank">${scored ? (tied ? 1 : i+1) : '–'}</span>
+        <span class="rank">${scored ? rankOf(block.standings, i) : '–'}</span>
+        ${seat(block, row.player)}
         <div class="driver"><strong>${esc(row.player)}</strong>
           <span>${status} · ${winCount(row)}</span></div>
-        ${seat(block, row.player)}
         <b>${row.points}<small> pts</small></b>
         <i style="width:${width}%"></i>
       </div>`;
@@ -204,23 +219,21 @@ function renderFinal(main, o, previous) {
   lane.dataset.switch = final.switch;
   const side = main.querySelector('aside');
   const result = latest([final]);
-  let left, right;
+  let left, right = '';
   if (o.status === 'complete') {
     left = podium(o);
     right = scorecard(final);
   } else {
-    left = laneHeader(o.run_sheet.switches[0], final, true);
+    left = laneHeader(o, o.run_sheet.switches[0], final);
     if (!result) {
       left += startingGrid(o);
-      const lastHeat = latest(o.groups);
-      right = banner(lastHeat, final) +
-        `<section class="format"><h2>Grand Final</h2><strong>${final.races_target} races</strong>
-          <p>Most points wins the title. Race wins break a points tie.</p></section>`;
     } else {
       left += banner(result, final) + scorecard(final);
       right = finalBoard(final);
     }
   }
+  // Until a final race is confirmed the finalists have the screen to themselves.
+  side.hidden = !right;
   updateLane(lane, left, result, previous);
   updateLane(side, right, result, previous);
 }
@@ -229,6 +242,8 @@ function podium(o) {
   const finalists = rows(o.final);
   const sorted = [...finalists.filter(p => p.player === o.champion),
                   ...finalists.filter(p => p.player !== o.champion)];
+  // The host may have settled a tie for the title, so the champion stands alone.
+  const places = sorted.map((_, i) => i ? rankOf(sorted.slice(1), i - 1) + 1 : 1);
   return `<div class="podium">
     <svg class="crown" viewBox="0 0 100 68" aria-hidden="true">
       <path fill="#ffca22" d="M4 14 28 31 50 3 72 31 96 14 85 56H15Z"/>
@@ -240,10 +255,10 @@ function podium(o) {
     <h2>${esc(o.champion)}</h2>
     <div class="steps">${[1,0,2].map(i => {
       const r = sorted[i];
-      return r ? `<div class="step place-${i+1}"><strong>${i ? esc(r.player) : '★'}</strong>
-          <span>${r.points} pts</span><b>${i+1}</b></div>` : '';
+      return r ? `<div class="step place-${places[i]}"><strong>${i ? esc(r.player) : '★'}</strong>
+          <span>${r.points} pts</span><b>${places[i]}</b></div>` : '';
     }).join('')}</div>
-    ${sorted[3] ? `<p>4th · ${esc(sorted[3].player)} · ${sorted[3].points} pts</p>` : ''}
+    ${sorted[3] ? `<p>${['2nd', '3rd', '4th'][places[3] - 2]} · ${esc(sorted[3].player)} · ${sorted[3].points} pts</p>` : ''}
   </div>`;
 }
 
@@ -311,7 +326,7 @@ function renderMain(o, previous) {
   if (!final) {
     cards.forEach((card,i) => {
       const last = latest(recap ? [card.now] : o.groups.filter(b => b.switch === card.num));
-      const html = recap ? laneHeader(card, card.now) + banner(last, card.now) + groupStandings(card.now, o)
+      const html = recap ? laneHeader(o, card, card.now) + banner(last, card.now) + groupStandings(card.now, o)
                          : groupLane(o, card, last);
       updateLane(main.children[i], html, last, previous);
     });
@@ -368,11 +383,31 @@ function apply(data) {
     o.groups.every(g => g.advance_slots === 2) ? 'Top two advance' : 'Top two · Winner only in pairs';
   const subtitle = o.status === 'group' ? (o.run_sheet.action === 'advance' ? 'Grand Final up next' : rules) : '';
   byId('dashStage').innerHTML = `<strong>${stage[o.status]}</strong>${subtitle ? `<span>${subtitle}</span>` : ''}`;
+  if (!previous) seenWatchers.clear();
+  for (const w of o.watchers) {
+    if (w.state === 'active' || w.state === 'standby') seenWatchers.add(w.switch);
+  }
   renderHeats(o);
   renderMain(o, previous);
   renderFoot(o);
   fitLabels();
   tournament = o;
+}
+
+// How far a results-table name must shrink to fit its column, and whether
+// it takes two lines. It breaks between words, never inside one, unless
+// that would leave it too small to read.
+const ruler = document.createElement('canvas').getContext('2d');
+function fitName(el, style, room) {
+  ruler.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  const words = el.textContent.trim().split(/\s+/);
+  const width = part => ruler.measureText(part.join(' ')).width;
+  const single = .96 * room / width(words);
+  if (single >= .8) return {wrap: false, ratio: Math.min(1, single)};
+  const twoLines = Math.min(...words.map((_, i) =>
+    Math.max(width(words.slice(0, i)), width(words.slice(i)))));
+  const ratio = Math.min(.9, .96 * room / twoLines);
+  return {wrap: words.length > 1 || ratio < .5, ratio: Math.max(.5, ratio)};
 }
 
 // There is no hover or detail view on the monitor. Shrink only labels
@@ -387,14 +422,14 @@ function fitLabels() {
   }
   const sizes = [];
   for (const el of labels) {
-    if (!el.clientWidth || el.scrollWidth <= el.clientWidth) continue;
+    if (!el.clientWidth) continue;
+    const name = el.matches('thead th:not(:first-child)');
+    if (!name && el.scrollWidth <= el.clientWidth) continue;
     const style = getComputedStyle(el);
-    const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
-    const scale = (el.clientWidth - padding) / (el.scrollWidth - padding);
-    // Allow two lines for long driver names without growing every race row.
-    const wrap = scale < .8 && el.matches('thead th:not(:first-child)');
-    const ratio = wrap ? Math.min(.9, scale * 1.8) : scale * .96;
-    sizes.push({el, wrap, size: parseFloat(style.fontSize) * ratio});
+    const room = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const {wrap, ratio} = name ? fitName(el, style, room)
+      : {wrap: false, ratio: .96 * room / (el.scrollWidth - el.clientWidth + room)};
+    if (ratio < 1) sizes.push({el, wrap, size: parseFloat(style.fontSize) * ratio});
   }
   for (const {el, wrap, size} of sizes) {
     el.classList.toggle('wrap-name', wrap);
@@ -422,7 +457,8 @@ async function poll() {
       apply(JSON.parse(text));
       _dLastJson = text;
     }
-    byId('watchers').hidden = false;
+    // Nothing is left to capture once the champion is crowned.
+    byId('watchers').hidden = tournament?.status === 'complete';
     conn.classList.remove('off');
     conn.textContent = 'LIVE';
   } catch (err) {

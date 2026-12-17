@@ -48,6 +48,8 @@ body { font-size: 1.2rem; line-height: 1.25; font-weight: 750; font-variant-nume
 }
 .lane-head strong { font-size: 1.45rem; font-weight: 900; }
 .race-count { margin-left: auto; font-size: 1.06rem; color: #c0c9e0; }
+.race-count.lost { color: #ff947e; font-weight: 900; }
+.race-count.lost::before { content: ''; display: inline-block; width: .6rem; height: .6rem; border-radius: 50%; margin-right: .45rem; background: currentColor; }
 .pips { gap: .33rem; }
 .pip { display: grid; place-items: center; width: 1.62rem; height: 1.62rem; font-size: 1rem; font-weight: 1000; border-radius: .38rem; background: #323a59; color: #c2c9e0; }
 .pip.scored { background: var(--accent); color: #0b1228; }
@@ -133,26 +135,44 @@ body { font-size: 1.2rem; line-height: 1.25; font-weight: 750; font-variant-nume
 .wheel::after { content: ''; position: absolute; inset: 0; border: .19rem solid; border-radius: 50%; }
 .active .wheel::after { border-right-color: transparent; box-shadow: 0 0 .65rem #35e08a40; }
 
-/* The starting grid gives way to a race spotlight and one cumulative board. */
+/* The finalists open on their own, then give way to a race spotlight
+   and one cumulative board. The champion's podium takes the full width. */
 #dashMain:not([data-mode="group"]) { grid-template-columns: minmax(0,1.13fr) minmax(0,1fr); }
-.grid-list { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
+#dashMain[data-mode="final"]:has(aside[hidden]) { grid-template-columns: minmax(0,1fr); }
+#dashMain[data-mode="complete"] { grid-template: minmax(0,1fr) auto / minmax(0,1fr); }
 #dashMain aside { justify-content: center; }
-#dashMain aside :is(.standings, .format), .grid-list { padding: 1.7rem; }
+#dashMain aside .standings { padding: 1.7rem; }
 #dashMain aside h2, .grid-list h2 {
-  font: 1.15rem/1.6 var(--display-font); color: var(--yellow); text-transform: uppercase;
+  font: 1.3rem/1.6 var(--display-font); color: var(--yellow); text-transform: uppercase;
 }
-#dashMain aside p, .grid-list p { color: #bcc5e1; margin-top: .6rem; }
-.grid-list { flex: 1; }
-.starter { display: flex; align-items: center; gap: 1rem; flex: 1; min-height: 0; border-top: 1px solid var(--line); }
-.starter:first-of-type { margin-top: 1.2rem; }
-.starter strong { font-size: 2.1rem; font-weight: 1000; }
-.starter span:not(.seat) { margin-left: auto; color: #bcc5e1; white-space: nowrap; }
-.starter b { white-space: nowrap; font-size: 1.25rem; }
+#dashMain aside p, .grid-list p { color: #bcc5e1; margin-top: .6rem; font-size: 1.3rem; }
+.grid-list { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; padding: 1.4rem 1.7rem; }
+.grid-list p { margin-top: 1.2rem; text-align: center; font-size: 1.5rem; }
+.grid-list p b { color: var(--yellow); }
+.grid-slots { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); grid-auto-rows: minmax(0,1fr); gap: 1.1rem; margin-top: 1rem; }
+.starter {
+  position: relative; isolation: isolate; overflow: hidden; min-width: 0; min-height: 0;
+  display: grid; grid-template-columns: auto minmax(0,1fr); align-content: center; align-items: center;
+  gap: .5rem 1.7rem; padding: 1rem 2rem; border-radius: .95rem; border-left: .55rem solid var(--seat);
+  background: linear-gradient(100deg, color-mix(in srgb, var(--seat) 26%, #171c32), #171c32 70%);
+}
+.starter::after {
+  content: ''; position: absolute; z-index: -1; inset: 0 0 0 68%; opacity: .07;
+  background: repeating-conic-gradient(var(--ink) 0 25%,transparent 0 50%) 0 0 / 4rem 4rem;
+  transform: skew(-12deg) translateX(1.5rem);
+}
+.starter-1 { --seat: #ffcd41; }
+.starter-2 { --seat: #80baff; }
+.starter-3 { --seat: #ff817b; }
+.starter-4 { --seat: #67e19e; }
+.starter .seat { grid-row: span 2; width: 5.4rem; height: 4rem; font-size: 2.3rem; border-radius: .7rem; }
+.starter strong { font-size: 4rem; line-height: 1.15; font-weight: 1000; }
+.starter .form { color: #bcc5e1; font-size: 1.6rem; }
+.starter .form b { color: var(--ink); }
+.starter strong:last-child { grid-row: span 2; }
 .starter strong, .driver strong, .podium h2 {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
 }
-.format { text-align: center; }
-.format strong { font-size: 4rem; font-weight: 1000; }
 #dashMain[data-mode="final"] .finish { flex: 1; min-height: 13rem; }
 #dashMain[data-mode="final"] .finish-copy { max-width: 98%; gap: .9rem; }
 #dashMain[data-mode="final"] .finish strong { font-size: 4.5rem; }
@@ -167,15 +187,15 @@ aside .standing i {
 aside .through i { background: #54e8ae; }
 aside .tied { color: #ffdc68; }
 aside .tied i { background: currentColor; }
-aside .rank { font: 1.4rem var(--display-font); }
+aside .rank { font: 1.6rem var(--display-font); width: 1.8rem; }
 .driver { display: grid; flex: 1; min-width: 0; }
-.driver strong { font-size: 2.18rem; line-height: 1.28; font-weight: 1000; }
-.driver span { color: #c2cae2; font-size: 1.1rem; }
+.driver strong { font-size: 2.6rem; line-height: 1.28; font-weight: 1000; }
+.driver span { color: #c2cae2; font-size: 1.35rem; }
 .through .driver span { color: inherit; }
-aside .standing b { font-size: 2.5rem; min-width: 7rem; }
+aside .standing b { font-size: 3rem; min-width: 7rem; }
 aside .standing small { font-size: 1.15rem; }
 /* Each heat keeps its own table. At most four heats occupy two rows.
-   The final's table stays next to the live race or the podium. */
+   The final's table stays with the live race or the podium. */
 #heatResults {
   display: grid; gap: .8rem;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -193,7 +213,7 @@ aside .standing small { font-size: 1.15rem; }
 }
 .scorecard tr > :first-child { width: 38%; text-align: left; padding-left: .95rem; }
 .scorecard thead th { background: #293150; font-weight: 950; }
-.scorecard .wrap-name { white-space: normal; word-break: break-all; text-wrap: balance; }
+.scorecard .wrap-name { white-space: normal; overflow-wrap: anywhere; text-wrap: balance; }
 .scorecard thead th:first-child {
   font-size: .96rem; text-transform: uppercase; letter-spacing: .075em; color: var(--yellow);
   border-top-left-radius: .8rem;
@@ -207,15 +227,13 @@ aside .standing small { font-size: 1.15rem; }
 .scorecard .win, .scorecard .win b { color: var(--yellow); }
 .scorecard .win { background: #ffc52410; }
 .scorecard .dq b { color: #ff947e; }
-#dashMain[data-mode="complete"] aside { padding: .7rem; }
-#dashMain[data-mode="complete"] .scorecard { height: 100%; }
 .podium {
   flex: 1; display: flex; flex-direction: column; align-items: center; text-align: center;
   padding: 2rem; justify-content: center; background: radial-gradient(ellipse at top,#523e45,transparent 67%);
 }
 .podium .eyebrow { letter-spacing: .2em; color: #ffdc68; }
 .podium h2 { font-size: 4rem; font-weight: 1000; color: var(--yellow); width: 100%; line-height: 1.12; margin: .8rem 0 2rem; }
-.steps { display: flex; justify-content: center; gap: .65rem; align-items: flex-end; width: 100%; }
+.steps { display: flex; justify-content: center; gap: .65rem; align-items: flex-end; width: 100%; max-width: 68rem; }
 .step { width: 31%; display: flex; flex-direction: column; gap: .35rem; }
 .step strong { font-size: 1.75rem; }
 .step b { margin-top: .4rem; padding-top: 2rem; border-radius: .8rem .8rem 0 0; font: 2.8rem var(--display-font); color: #181931; }
@@ -233,9 +251,9 @@ aside .standing small { font-size: 1.15rem; }
   .watcher, .lane, #dashMain aside { animation: arrive .45s ease-out both; }
   .lane:nth-child(even), #dashMain aside { animation-delay: .09s; }
   .starter { animation: arrive .48s ease-out both; }
-  .starter:nth-of-type(2) { animation-delay: .1s; }
-  .starter:nth-of-type(3) { animation-delay: .2s; }
-  .starter:nth-of-type(4) { animation-delay: .3s; }
+  .starter:nth-child(2) { animation-delay: .1s; }
+  .starter:nth-child(3) { animation-delay: .2s; }
+  .starter:nth-child(4) { animation-delay: .3s; }
   .standing i { animation: fill .8s ease-out; }
   .finish.celebrate::before { animation: checkers 1.5s ease-out; }
   .pip.current { animation: breathe 1.5s ease-in-out alternate infinite; }
@@ -271,9 +289,12 @@ aside .standing small { font-size: 1.15rem; }
   80% { transform: translateY(-.4rem) rotate(-3deg); }
 }
 
-/* Size the live panels from the space remaining after all results are laid out. */
+/* Size the live panels from the space remaining after all results are laid out.
+   Once there is a final, the group tables hand their space to it. */
 @media (min-width: 761px) {
   .lane, #dashMain aside { container-type: size; }
+  #dashMain[data-mode="complete"] aside { container-type: normal; }
+  #dashMain:not([data-mode="group"]) ~ #heatResults { display: none; }
   #dashMain[data-count="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   #dashMain[data-count="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   #heatResults:is([data-count="3"],[data-count="4"]) .scorecard { font-size: 1rem; }
@@ -289,33 +310,29 @@ aside .standing small { font-size: 1.15rem; }
   #dashMain[data-mode="final"] .finish strong { font-size: min(4.5rem, 11cqh); }
   #dashMain[data-mode="final"] .finish-copy { gap: min(.9rem, 1.8cqh); }
   #dashMain[data-mode="final"] .course { font-size: min(1.85rem, 5.5cqh); }
-  #dashMain aside:has(.format) .finish { flex-basis: 48%; }
-  .format { display: grid; align-content: center; flex: 1; }
-  .format strong { font-size: min(4rem, 11cqh); }
-  #dashMain .scorecard { font-size: 1.04rem; }
-  #dashMain[data-mode="complete"] .scorecard tr > :first-child { width: 40%; }
-  .lane .scorecard :is(th, td) { height: min(2.35rem, 6.8cqh); }
+  .grid-slots[data-count="3"] { grid-template-columns: repeat(3, minmax(0,1fr)); }
+  #dashMain .scorecard { font-size: 1.3rem; }
+  #dashMain .scorecard thead th:first-child { font-size: 1.1rem; }
+  #dashMain .scorecard tr > :first-child { width: 34%; }
+  .lane .scorecard :is(th, td) { height: min(3rem, 6.4cqh); }
+  aside .scorecard :is(th, td) { height: 2.4rem; }
   .podium { padding: 2cqh 1.5rem; }
-  .crown { width: 12cqh; margin-bottom: 1cqh; }
-  .podium h2 { margin: 1cqh 0 2cqh; font-size: min(4rem, 11cqh); }
+  .crown { width: min(15cqh, 9rem); margin-bottom: 1cqh; }
+  .podium h2 { margin: 1cqh 0 2cqh; font-size: min(6rem, 15cqh); }
   .podium p { margin-top: 2cqh; }
   .step { gap: .7cqh; }
-  .step strong { font-size: min(1.75rem, 5.5cqh); }
+  .step strong { font-size: min(2.3rem, 6.5cqh); }
   .step b { padding-top: 4cqh; margin-top: .8cqh; font-size: min(2.8rem, 7.5cqh); }
-  .place-1 b { height: 25cqh; }
-  .place-2 b { height: 19cqh; }
-  .place-3 b { height: 14cqh; }
+  .place-1 b { height: min(25cqh, 17rem); }
+  .place-2 b { height: min(19cqh, 13rem); }
+  .place-3 b { height: min(14cqh, 9.5rem); }
 }
 @container (height < 33rem) {
-  #dashMain aside :is(.standings, .format), .grid-list { padding: .9rem 1.2rem; }
   .standings { padding-block: .35rem; }
   .board-head { padding-block: .15rem; }
-  aside .standing b { font-size: 2rem; }
   .standing strong { font-size: 1.5rem; }
   .lane .standing { line-height: 1.1; }
   .standing b { font-size: 1.6rem; }
-  .starter strong { font-size: 1.7rem; }
-  .starter:first-of-type, aside .standing:first-of-type { margin-top: .5rem; }
 }
 @container (width < 35rem) {
   .lane-head { flex-wrap: wrap; gap: .35rem .6rem; padding: .55rem .9rem; }
@@ -349,6 +366,8 @@ aside .standing small { font-size: 1.15rem; }
 @media (min-width: 761px) and (max-aspect-ratio: 5/4) {
   #dashMain[data-count="4"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #heatResults:is([data-count="3"],[data-count="4"]) :is(th, td) { height: 2.1rem; }
+  #dashMain[data-mode="final"] { grid-template-columns: minmax(0,1fr); }
+  .grid-slots, .grid-slots[data-count="3"] { grid-template-columns: minmax(0,1fr); }
 }
 @media (max-width: 760px) {
   html { font-size: clamp(10px, 1.95vw, 16px); }
@@ -364,28 +383,32 @@ aside .standing small { font-size: 1.15rem; }
   .standing { min-height: 4.4rem; gap: .6rem; padding-inline: .55rem; }
   .standing strong { font-size: 1.55rem; }
   .standing strong, .starter strong, .podium h2, .step strong, .finish-copy > * {
-    white-space: normal; overflow-wrap: anywhere;
+    white-space: normal;
   }
-  .standing, .starter { flex: auto; }
+  .standing { flex: auto; }
   .finish-copy { min-width: 0; }
   .up-next div { grid-template-columns: repeat(2,minmax(0,1fr)); }
   #dashFast { width: 100%; }
   #dashProgress { margin: 0 auto 0 0; }
   #dashFoot { margin-top: auto; }
   #heatResults { grid-template-columns: minmax(0, 1fr); }
-  .scorecard :is(th, td) { height: 3.6rem; padding: .4rem .15rem; white-space: normal; overflow-wrap: anywhere; }
-  .scorecard tr > :first-child { width: 35%; padding-left: .5rem; }
+  .scorecard :is(th, td) { height: 3.6rem; padding: .4rem .15rem; white-space: normal; }
+  .scorecard thead th:not(:first-child, .wrap-name) { white-space: nowrap; }
+  .scorecard tr > :first-child { width: 29%; padding-left: .5rem; }
   .scorecard td b { display: block; margin: 0; }
-  #dashMain[data-mode="complete"] aside { padding: 0; }
-  #dashMain[data-mode="complete"] .scorecard { height: auto; }
   #watchers { flex-wrap: wrap; }
   .watcher { font-size: 1.12rem; }
-  .starter { min-height: 5.2rem; gap: .55rem; }
-  .starter strong, .driver strong { font-size: 1.55rem; }
-  .starter b { font-size: 1.1rem; }
+  .grid-slots { grid-template-columns: minmax(0,1fr); gap: .8rem; }
+  .starter { min-height: 7rem; gap: .2rem 1.1rem; padding: .8rem 1.1rem; }
+  .starter .seat { width: 3.6rem; height: 2.7rem; font-size: 1.6rem; }
+  .starter strong { font-size: 2.1rem; }
+  .starter .form { font-size: 1.3rem; }
+  .driver strong { font-size: 1.7rem; }
+  .driver span { font-size: 1.15rem; }
+  aside .standing b { font-size: 2.2rem; min-width: 6rem; }
   #dashMain[data-mode="final"] .finish { min-height: 15rem; }
   #dashMain[data-mode="final"] .finish strong { font-size: 3.2rem; }
   aside .standing { min-height: 7rem; }
-  #dashMain aside :is(.standings, .format), .grid-list { padding: 1.2rem; }
+  #dashMain aside .standings, .grid-list { padding: 1.2rem; }
   .podium h2 { font-size: 3rem; }
 }
