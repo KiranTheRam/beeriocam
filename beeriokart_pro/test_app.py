@@ -8,6 +8,7 @@ without reading the settings table.
 """
 
 import json
+import re
 import time
 
 import jwt
@@ -1743,3 +1744,83 @@ def test_auto_confirm_says_why_it_held_a_race(client):
             zip(('1st', '2nd', '3rd', '4th'), players))}})
     assert r.get_json()['status'] == 'confirmed'
     assert r.get_json()['held_because'] == ''
+
+
+def _recap_data(page):
+    return json.loads(re.search(
+        r'<script id="recapData"[^>]*>(.*?)</script>', page, re.S).group(1))
+
+
+def test_tournament_recap_podium_follows_the_final(client):
+    """X has the bigger tournament total, but Y won the final: the
+    podium is the final's, with the champion on top."""
+    login(client)
+    tid = make_tournament(
+        client, races=3, final_races=4,
+        groups=[[{'name': n} for n in 'XYPQ'],
+                [{'name': n} for n in 'RSTU']]).get_json()['id']
+    a, b = [g['session_id'] for g in tdata(client, tid)['groups']]
+    for _ in range(3):
+        add_race(client, a, ['X', 'P', 'Y', 'Q'])
+        add_race(client, b, ['R', 'S', 'T', 'U'])
+    # Group stage only: nothing to crown yet, so the podium is on totals.
+    early = _recap_data(client.get(
+        f'/tournaments/{tid}/recap').get_data(as_text=True))
+    assert early['podium'][0]['score'] == '45 pts'
+    assert client.post(f'/tournaments/{tid}/advance', json={
+        'players': ['X', 'Y', 'R', 'S'], 'switch': 1}).status_code == 200
+    final = tdata(client, tid)['final']['session_id']
+    for _ in range(4):
+        add_race(client, final, ['Y', 'X', 'S', 'R'])
+    assert client.post(f'/tournaments/{tid}/complete',
+                       json={}).get_json()['champion'] == 'Y'
+    page = client.get(f'/tournaments/{tid}/recap').get_data(as_text=True)
+    data = _recap_data(page)
+    assert [p['player'] for p in data['podium']] == ['Y', 'X', 'S']
+    assert data['podium'][0]['score'] == '60 pts in the final'
+    assert 'TOURNAMENT TOTALS' in page and 'FINAL STANDINGS' not in page
+    # The table beside it still counts every race: X leads it on 93.
+    assert page.index('>X</a>') < page.index('>Y</a>')
+
+
+def test_night_recap_ranks_like_the_night_page(client):
+    """Someone with one lucky race does not top an average-ranked
+    recap: same order, and the same flag, as the night's leaderboard."""
+    login(client)
+    nid = make_night(client, players=10, ranking='average').get_json()['id']
+    finish_round(client, ndata(client, nid))
+    assert client.post(f'/nights/{nid}/rounds').status_code == 200
+    # One race into round 2: whoever sat out round 1 has a single race
+    # against three for the people beside them.
+    for table in ndata(client, nid)['tables']:
+        add_race(client, table['session_id'], table['players'][::-1])
+    board = [r for r in ndata(client, nid)['leaderboard'] if r['races']]
+    assert any(r['provisional'] for r in board)
+    page = client.get(f'/nights/{nid}/recap').get_data(as_text=True)
+    assert 'FEW RACES' in page
+    order = re.findall(r'<td class="player-name">\s*<a [^>]*>([^<]+)</a>', page)
+    assert order == [r['player'] for r in board]
+    podium = [p['player'] for p in _recap_data(page)['podium']]
+    assert podium == [r['player'] for r in board[:3]]
+
+
+def test_unknown_page_looks_like_the_app(client):
+    login(client)
+    r = client.get('/no/such/page')
+    assert r.status_code == 404
+    page = r.get_data(as_text=True)
+    assert 'GAME OVER' in page and 'BACK TO THE START' in page
+    assert client.get('/api/nope').get_json() == {'error': 'Not found'}
+    assert client.post('/no/such/page').get_json() == {'error': 'Not found'}
+    # Signed out it still answers 404 or sends to the sign-in, never a 500.
+    logout(client)
+    assert client.get('/no/such/page').status_code in (401, 404)
+
+
+def test_users_page_does_not_call_an_admin_pending(client):
+    login(client)
+    page = client.get('/admin/users').get_data(as_text=True)
+    assert 'Everything (admin)' in page
+    # One locked dropdown for the admin, the three levels for the rest.
+    assert page.count('Everything (admin)') == 1
+    assert page.count('Pending (no access)') == 2

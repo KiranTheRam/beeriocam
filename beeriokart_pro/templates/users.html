@@ -21,7 +21,7 @@
 
 <div class="card card-flush">
   <div class="table-scroll-card">
-  <table class="data-table">
+  <table class="data-table users-table">
     <thead>
       <tr>
         <th>USER</th>
@@ -35,27 +35,35 @@
     <tbody>
       {% for u in users %}
       <tr data-user-id="{{ u.id }}">
-        <td>
+        <td class="u-who">
           <div class="player-name">{{ u.name }}{% if u.id == current_user.id %} <span class="badge badge-yellow">YOU</span>{% endif %}</div>
           <div class="form-hint" style="margin-top:2px;">{{ u.email }}</div>
         </td>
-        <td>
+        <td class="u-access" data-label="Access">
           <select class="form-control" onchange="updateUser({{ u.id }}, {access: this.value})"
+                  aria-label="Access for {{ u.name }}"
                   {{ 'disabled' if u.is_admin }}
                   title="{{ 'Admins have full access' if u.is_admin }}">
+            {% if u.is_admin %}
+            {# An admin has everything whatever the stored level says, so
+               the locked dropdown says that and not "Pending". #}
+            <option selected>Everything (admin)</option>
+            {% else %}
             <option value="none"  {{ 'selected' if u.access == 'none' }}>Pending (no access)</option>
             <option value="stats" {{ 'selected' if u.access == 'stats' }}>Stats</option>
             <option value="kart"  {{ 'selected' if u.access == 'kart' }}>Kart + stats</option>
+            {% endif %}
           </select>
         </td>
-        <td class="num">
+        <td class="num u-admin" data-label="Admin">
           <input type="checkbox" {{ 'checked' if u.is_admin }}
                  {{ 'disabled' if u.admin_locked or u.id == current_user.id }}
                  title="{{ 'Set by ADMIN_EMAILS' if u.admin_locked else ('You can\'t demote yourself' if u.id == current_user.id else '') }}"
                  onchange="updateUser({{ u.id }}, {is_admin: this.checked})">
         </td>
-        <td>
-          <select class="form-control" onchange="updateUser({{ u.id }}, {player_name: this.value})">
+        <td class="u-player" data-label="Races as">
+          <select class="form-control" onchange="updateUser({{ u.id }}, {player_name: this.value})"
+                  aria-label="Racer for {{ u.name }}">
             <option value="">-</option>
             {% for p in players %}
               <option value="{{ p }}" {{ 'selected' if p|lower == (u.player_name or '')|lower }}>{{ p }}</option>
@@ -66,9 +74,10 @@
           </select>
         </td>
         <td class="hide-sm form-hint">{{ u.last_seen[:16] if u.last_seen else '-' }}</td>
-        <td>
+        <td class="u-del">
           {% if u.id != current_user.id %}
-            <button class="btn btn-red btn-nav" onclick="deleteUser({{ u.id }}, this)">✕</button>
+            <button class="btn btn-red btn-icon" title="Remove {{ u.name }}"
+                    onclick="deleteUser({{ u.id }}, this)">🗑️</button>
           {% endif %}
         </td>
       </tr>
@@ -101,7 +110,7 @@ async function updateUser(id, changes) {
 
 async function deleteUser(id, btn) {
   const row = btn.closest('tr');
-  const email = row.querySelector('.form-hint').textContent;
+  const email = row.querySelector('.u-who .form-hint').textContent;
   if (!confirm(`Remove ${email}? They can sign in again as a new pending user unless you also remove them from the Cloudflare Access policy.`)) return;
   try {
     const resp = await fetch(`/admin/users/${id}`, { method: 'DELETE' });

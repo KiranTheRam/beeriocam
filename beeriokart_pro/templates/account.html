@@ -61,7 +61,7 @@
     </div>
   </div>
 
-  <div class="form-row">
+  <div class="form-row btn-row">
     <button class="btn btn-green" onclick="saveAccount()">💾 SAVE</button>
     {% if user.can_stats and user.player_name %}
       <a class="btn btn-blue" href="{{ url_for('player_stats', player_name=user.player_name) }}">📈 MY STATS</a>

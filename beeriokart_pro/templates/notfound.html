@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Not found – Beerio Kart Pro{% endblock %}
+{% block nav_stats %}{% if current_user and current_user.can_stats %}{{ super() }}{% endif %}{% endblock %}
+
+{% block content %}
+<div class="empty-state">
+  <span class="insert-coin">GAME OVER</span>
+  That page is not here. It may have been deleted, or the link is wrong.
+  <div style="margin-top:20px;">
+    <a class="btn btn-yellow" href="{{ url_for('index') }}">BACK TO THE START</a>
+  </div>
+</div>
+{% endblock %}
