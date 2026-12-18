@@ -289,6 +289,7 @@ function renderRecap({tracks, drinks}) {
 phone.addEventListener('change', () => {
   if (tournament?.recap) {
     renderRecap(tournament.recap);
+    renderItems(tournament);
     fitLabels();
   }
 });
@@ -430,7 +431,30 @@ function renderWatchers(watchers) {
   }
 }
 
+function renderItems(o) {
+  const badge = byId('itemStatus');
+  const leaders = byId('itemLeaders');
+  const items = o.items;
+  badge.hidden = !items;
+  leaders.hidden = o.status !== 'complete' || !items?.leaders.length;
+  byId('dashFast').hidden = !leaders.hidden && !phone.matches;
+  if (!items) return;
+  const {queued, running, failed, complete} = items.counts;
+  const parts = [];
+  if (running) parts.push(`Reviewing ${running}`);
+  if (queued) parts.push(`${queued} queued`);
+  if (!running && !queued && complete) parts.push(`${complete} reviewed`);
+  if (failed) parts.push(`${failed} failed · ${Object.keys(items.failures)[0]}`);
+  badge.className = failed ? 'issue' : queued || running ? 'busy' : '';
+  badge.textContent = 'Items · ' + parts.join(' · ');
+  if (leaders.hidden) return;
+  leaders.innerHTML = '<span class="eyebrow">Estimates</span>' + items.leaders.map(row =>
+    `<div><span>${esc(row.label)}</span><strong>${esc(row.players.join(' / '))}</strong>
+      <b>${row.count}</b></div>`).join('');
+}
+
 function renderFoot(o) {
+  renderItems(o);
   renderWatchers(o.watchers);
   const fl = o.fastest_lap;
   const fast = byId('dashFast');
@@ -451,6 +475,7 @@ function apply(data) {
   byId('dashMain').hidden = byId('dashFoot').hidden = !o;
   if (!o) {
     clearTimeout(recapTimer);
+    byId('itemStatus').hidden = true;
     byId('heatResults').hidden = true;
     tournament = null;
     document.title = byId('dashName').textContent = 'Beerio Kart Pro';
@@ -501,7 +526,7 @@ function fitLabels() {
   const labels = document.querySelectorAll(
     '#dashName, .finish-copy > *, .standing strong, .starter strong, .step strong, ' +
     '.podium h2, .up-next div > span, .scorecard th, .scorecard td, #tournamentRecap strong, ' +
-    '#dashFast strong, #dashFast span:last-child');
+    '#itemLeaders strong, #dashFast strong, #dashFast span:last-child');
   for (const el of labels) {
     el.style.fontSize = '';
     el.classList.remove('wrap-name');

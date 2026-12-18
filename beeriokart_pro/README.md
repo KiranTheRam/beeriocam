@@ -32,6 +32,12 @@ mid-heat also shows **Capture offline** on that Switch's panel. The
 dashboard checks every five seconds. Its own server connection appears
 next to the clock.
 
+With [item review enabled](../capture_host/README.md#post-race-item-estimates),
+the header shows queued, active and failed reviews. The crowned dashboard
+lists estimated leaders for items used, red shells thrown and red shell
+hits taken across confirmed races with completed reviews. Ties share
+the lead. Open **Items** on an individual race to inspect its events.
+
 ## Sign-in (Cloudflare Access SSO)
 
 There are no passwords. The app sits behind a Cloudflare Access (Zero

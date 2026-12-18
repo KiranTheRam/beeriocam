@@ -126,3 +126,65 @@ def test_parallel_feeds_through_grand_final(tmp_path, monkeypatch, final_setup):
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+def test_saved_recording_to_dashboard(tmp_path, monkeypatch):
+    """Real recording, HTTP and SQLite with scripted item observations."""
+    import shutil
+    if not shutil.which('ffmpeg'):
+        pytest.skip('requires ffmpeg')
+    root = Path(__file__).resolve().parent
+    for directory in ('beeriokart_pro', 'capture_host'):
+        monkeypatch.syspath_prepend(str(root / directory))
+    import app
+    from flask_client import FlaskClient
+    from item_review import ItemReviewer
+    from race_recorder import TAIL_SECONDS
+    from test_claude_helper import fake_api
+    from test_follow import heat, make_flow, FRAME
+    from test_race_recorder import Night
+    from vision.claude_helper import ClaudeHelper
+
+    monkeypatch.setattr(app, 'DB_PATH', str(tmp_path / 'cup.db'))
+    monkeypatch.setattr(app, 'CAPTURES_DIR', str(tmp_path / 'frames'))
+    monkeypatch.setattr(app, 'TRACK_TEMPLATES_DIR', str(tmp_path / 'tracks'))
+    monkeypatch.setattr(app, 'CAPTURE_TOKEN_ENV', 'test-token')
+    monkeypatch.setattr(app, 'CF_ACCESS_TEAM_DOMAIN', '')
+    monkeypatch.setattr(app, 'AUTH_DEV_EMAIL', 'operator@example.org')
+    monkeypatch.setattr(app, 'ADMIN_EMAILS', {app.AUTH_DEV_EMAIL})
+    app.init_db()
+    admin = app.app.test_client()
+    sid = admin.post('/sessions', json={
+        'name': 'Heat 1', 'players': [{'name': 'Ann'}, {'name': 'Ben'}]}).get_json()['id']
+    server = make_server('127.0.0.1', 0, app.app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    api, messages = fake_api({'readable': True, 'events': [
+        {'sample': 2, 'player': 2, 'action': 'used', 'item': 'red shell'}]})
+    client = FlaskClient(f'http://127.0.0.1:{server.server_port}', 'test-token')
+    helper = ClaudeHelper(client=api)
+    reviewer = ItemReviewer(client, helper, print)
+    night = Night(tmp_path)
+    try:
+        flow, _ = make_flow(heat(sid, 'Heat 1', ['Ann', 'Ben']), client)
+        flow.item_reviewer, flow.helper = reviewer, helper
+        night.countdown()
+        night.go()
+        night.play(4)
+        night.reader.in_race = False
+        night.play(1)
+        flow.item_clip = night.rec.review_clip()
+        flow._send({'places': {'1st': 'Ben', '2nd': 'Ann'}}, {}, {}, FRAME)
+        assert not messages.calls
+        night.flow.last_race = flow.last_race
+        night.play(TAIL_SECONDS + 1)
+        assert not night.rec.recording
+        reviewer.pool.shutdown()
+        assert len(messages.calls) == 1
+        assert 'Ben used red shell' in admin.get(f'/sessions/{sid}').get_data(as_text=True)
+    finally:
+        night.rec.close()
+        reviewer.pool.shutdown()
+        server.shutdown()
+        thread.join()
+        server.server_close()

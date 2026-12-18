@@ -1648,6 +1648,16 @@ function pdotHTML(name) {
   return `<span class="pdot" style="background:${c}; color:${c}"></span>`;
 }
 
+function itemReviewHTML(review) {
+  if (!review) return '';
+  const text = `Items · ${esc(review.label)}`;
+  if (!review.lines?.length) {
+    return `<div class="item-review${review.failed ? ' issue' : ''}">${text}</div>`;
+  }
+  return `<details class="item-review"><summary>${text}</summary>${
+    review.lines.map(line => `<div>${esc(line)}</div>`).join('')}</details>`;
+}
+
 // One pending (captured, needs review) card. Mirrors the pending card
 // markup in templates/session.html, keep them in sync.
 function pendingCardHTML(race) {
@@ -1700,6 +1710,7 @@ function pendingCardHTML(race) {
     <div class="race-info">
       <div class="track-name">${trackName}</div>
       <div class="race-places pending-places">${placeStr}</div>
+      ${itemReviewHTML(race.item_review)}
       ${note}
       ${missing}
       ${times}
@@ -2243,6 +2254,7 @@ function rebuildRaceList(races) {
           ? ' <span title="Auto-captured from the TV feed">\u{1F4F8}</span>' : ''}</div>
         <div class="race-places">${placeStr || '<i>No results</i>'}</div>
         ${lapTableHTML(race)}
+        ${itemReviewHTML(race.item_review)}
         <div class="race-drinks">
           <button type="button" class="btn btn-gray btn-nav" onclick="editDrinks(${race.id})">🍺 Penalties</button>
           ${lines}

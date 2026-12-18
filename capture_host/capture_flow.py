@@ -163,6 +163,9 @@ class CaptureFlow:
         self.track_matcher = track_matcher   # optional TrackMatcher
         self._race_track_crop = None      # tooltip frozen at race start
         self._race_track_image = None     # the same tooltip, in colour
+        self.item_reviewer = None
+        self.item_clip = None
+        self._item_jobs = {}  # capture_id -> recording until the app acknowledges
         self.helper = helper              # optional ClaudeHelper
         self._track_guess = None          # Future: Claude's track name
         self._claude_read = None          # {"future", "frame"} pending
@@ -674,6 +677,17 @@ class CaptureFlow:
         if self.lap_session is not None:
             results["expected_laps"] = getattr(self.lap_reader, "final_lap", 0)
 
+        if self.item_reviewer:
+            seats = {f"P{n}": name for n, name in self.number_map.items()}
+            if not self.helper:
+                results["item_review"] = "key"
+            elif not self.item_clip or not self.record_races:
+                results["item_review"] = "recording"
+            elif self.item_clip[2] != seats or len(seats) not in (2, 3, 4):
+                results["item_review"] = "layout"
+            else:
+                results["item_review"] = "queued"
+
         # Freeze the source alongside the session in the durable outbox.
         # The follower may have changed heats by the time a retry lands.
         source = {}
@@ -686,6 +700,10 @@ class CaptureFlow:
             track_name=track_name, track_slug=track_slug,
             track_hint=track_hint, needs_review=needs_review,
             review_note=review_note, **source)
+
+        if results.get("item_review") == "queued":
+            clip, go, players = self.item_clip
+            self._item_jobs[capture_id] = (clip, go, len(players))
 
         # Results came off the screen while the lap chips were hidden:
         # that "pause" was the race ending (a finish banner went unseen).
@@ -724,6 +742,8 @@ class CaptureFlow:
         for kind, capture_id, detail in self.poster.drain():
             last = self.last_race
             mine = last is not None and last["capture_id"] == capture_id
+            if kind in ("posted", "rejected"):
+                recording = self._item_jobs.pop(capture_id, None)
             if kind == "posted" and capture_id in self._cancelled:
                 # Undone while it was on its way: it landed anyway, so
                 # take it straight back.
@@ -732,6 +752,8 @@ class CaptureFlow:
                 continue
             if kind == "posted":
                 race_id = detail.get("race_id")
+                if self.item_reviewer and detail.get("review_items"):
+                    self.item_reviewer.submit(race_id, capture_id, recording)
                 confirmed = detail.get("status") == "confirmed"
                 if mine:
                     last["race_id"] = race_id
@@ -782,6 +804,7 @@ class CaptureFlow:
         self.last_posted = None
         self._race_since_post = True
         if self.poster.cancel(last["capture_id"]):
+            self._item_jobs.pop(last["capture_id"], None)
             self._cancelled.add(last["capture_id"])
             last["state"] = "undone"
             self.status = "race cancelled before it was sent"

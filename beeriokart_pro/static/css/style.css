@@ -1913,3 +1913,11 @@ body.role-viewer .viewer-only, :fullscreen .viewer-only { display: inline-block;
   .podium-name { font-size: 14px; }
 }
 .session-meta-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+
+.item-review {
+  grid-column: 1 / -1; color: #96c8ff; margin-top: 6px;
+  font-size: var(--fs-meta); font-weight: 800; overflow-wrap: anywhere;
+}
+.item-review.issue { color: #ffad93; }
+.item-review summary { cursor: pointer; }
+.item-review div { font-variant-numeric: tabular-nums; color: var(--ink); }

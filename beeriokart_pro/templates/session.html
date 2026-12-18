@@ -17,6 +17,19 @@
 {% endmacro %}
 
 
+{% macro item_review(review) %}
+  {% if review %}
+    {% if review.lines %}
+      <details class="item-review">
+        <summary>Items · {{ review.label }}</summary>
+        {% for line in review.lines %}<div>{{ line }}</div>{% endfor %}
+      </details>
+    {% else %}
+      <div class="item-review{{ ' issue' if review.failed else '' }}">Items · {{ review.label }}</div>
+    {% endif %}
+  {% endif %}
+{% endmacro %}
+
 {% block content %}
 
 <!-- Session marquee -->
@@ -98,6 +111,7 @@
                   <span>{% if player_colors.get(name) %}<span class="pdot" style="background:{{ player_colors[name] }}; color:{{ player_colors[name] }}"></span>{% endif %}{{ pos }}: {{ name }}</span>
                 {% endfor %}
               </div>
+              {{ item_review(race.item_review) }}
               {% if race.review_note %}
                 <div class="race-warn">⚠ {{ race.review_note }}</div>
               {% endif %}
@@ -155,6 +169,7 @@
               {% if race.lap_display %}
                 {{ lap_table(race) }}
               {% endif %}
+              {{ item_review(race.item_review) }}
               <div class="race-drinks">
                 <button type="button" class="btn btn-gray btn-nav"
                         onclick="editDrinks({{ race.id }})">🍺 Penalties</button>

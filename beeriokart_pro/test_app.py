@@ -1981,3 +1981,69 @@ def test_crowned_recap_includes_all_heats_and_excludes_proposals(client):
         'drinks': [{'player': 'Maja', 'points': 17, 'count': 2}]}
     client.post(f'/tournaments/{tid}/uncrown')
     assert 'recap' not in dash(client, tid)['tournament']
+
+
+def test_items_scoped_to_capture_and_confirmed_heat(client):
+    login(client)
+    tid = make_tournament(client).get_json()['id']
+    sid = tdata(client, tid)['groups'][0]['session_id']
+    headers = {'X-Capture-Token': 'testtoken'}
+    payload = {'session_id': sid, 'capture_id': 'clip-1', 'track_name': 'Summit',
+               'results': {'places': {'1st': 'Ishaan', '2nd': 'Maya'},
+                           'item_review': 'queued'}}
+    race = client.post('/api/capture/race', headers=headers, json=payload).get_json()
+    rid = race['race_id']
+    assert race['review_items'] and race['status'] == 'proposed'
+    url = f'/api/capture/race/{rid}/items'
+
+    def post(status, **data):
+        return client.post(url, headers=headers,
+                           json={'status': status, 'capture_id': 'clip-1', **data})
+
+    assert client.post(url, json={}).status_code == 403
+    assert post('running', capture_id='other').status_code == 404
+    assert post('running').status_code == 200
+    assert dash(client, tid)['tournament']['items']['counts'] == {'running': 1}
+    event = {'item': 'red shell', 'seat': 1, 'action': 'used', 'second': 30.5}
+    for bad in (dict(event, seat=5), dict(event, action='won'), dict(event, second=-1)):
+        assert post('complete', events=[bad]).status_code == 400
+    events = [event, dict(event, seat=2, action='hit', second=32),
+              dict(event, item='mushroom', seat=3, second=65)]
+    assert post('complete', events=events).status_code == 200
+    # A lost response retried or a late failure must not replace the counts.
+    assert post('complete', events=[]).status_code == 200
+    assert post('failed', error='claude').status_code == 400
+    assert not client.post('/api/capture/race', headers=headers, json=payload).get_json()['review_items']
+    assert dash(client, tid)['tournament']['items']['leaders'] == []
+    confirm(client, sid, rid, 'Summit')
+    client.patch(f'/sessions/{sid}/races/{rid}', json={'drink_deductions': {'Maya': 4}})
+    client.patch(f'/tournaments/{tid}', json={'renames': [{'from': 'Maya', 'to': 'Maja'}]})
+    o = dash(client, tid)['tournament']
+    assert o['last_race']['places'][1]['points'] == 8
+    assert o['items']['leaders'] == [
+        {'label': 'Items used', 'players': ['Chris', 'Maja'], 'count': 1},
+        {'label': 'Red shells thrown', 'players': ['Maja'], 'count': 1},
+        {'label': 'Red shell hits taken', 'players': ['Ishaan'], 'count': 1}]
+    assert '0:30.5 · Maja used red shell' in client.get(f'/sessions/{sid}').get_data(as_text=True)
+    client.delete(f'/sessions/{sid}/races/{rid}')
+    assert dash(client, tid)['tournament']['items'] is None
+    assert post('running').status_code == 404
+
+
+def test_stalled_item_job_shows_error_without_affecting_score(client, monkeypatch):
+    import item_stats
+    login(client)
+    tid = make_tournament(client, groups=named_groups(3)).get_json()['id']
+    sid = tdata(client, tid)['final']['session_id']
+    beerio.set_setting('auto_confirm', '1')
+    body = client.post('/api/capture/race', headers={'X-Capture-Token': 'testtoken'},
+                       json={'session_id': sid, 'capture_id': 'stalled', 'track_name': 'City',
+                             'results': {'places': {'1st': 'A1', '2nd': 'A2', '3rd': 'A3'},
+                                         'item_review': 'queued'}}).get_json()
+    assert body['status'] == 'confirmed'
+    from types import SimpleNamespace
+    later = time.time() + 901
+    monkeypatch.setattr(item_stats, 'time', SimpleNamespace(time=lambda: later))
+    o = dash(client, tid)['tournament']
+    assert o['items']['failures'] == {'Watcher timed out': 1}
+    assert o['final']['standings'][0]['points'] == 15

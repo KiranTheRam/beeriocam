@@ -19,6 +19,7 @@ from flask import (Flask, g, render_template, request, jsonify,
                    redirect, url_for, Response, send_from_directory,
                    session as flask_session)
 
+import item_stats
 import planner
 
 app = Flask(__name__)
@@ -286,6 +287,9 @@ def init_db():
         # Why the watcher wants a human to look (e.g. a suggested DQ),
         # shown on the review card.
         "ALTER TABLE races ADD COLUMN review_note TEXT NOT NULL DEFAULT ''",
+        # Separate from results so race review and late item counts cannot
+        # overwrite one another.
+        "ALTER TABLE races ADD COLUMN item_review TEXT NOT NULL DEFAULT ''",
     ):
         try:
             conn.execute(ddl)
@@ -1482,6 +1486,8 @@ def _score_version(rows):
     digest = hashlib.blake2s(digest_size=12)
     for row in sorted(rows, key=lambda r: r['id']):
         digest.update(row['results'].encode())
+        if row['item_review']:
+            digest.update(json.dumps(item_stats.load(row['item_review'])).encode())
     return digest.hexdigest()
 
 
@@ -1493,7 +1499,7 @@ def session_state(session_id):
     changes."""
     conn = get_db()
     rows = conn.execute(
-        'SELECT id, status, results FROM races WHERE session_id = ? ORDER BY id',
+        'SELECT id, status, results, item_review FROM races WHERE session_id = ? ORDER BY id',
         (session_id,)
     ).fetchall()
     conn.close()
@@ -2005,7 +2011,7 @@ def _rename_in_races(conn, session_id, rn):
     """Apply a name-mapping function to everything a session's races
     store names in: results, lap times and total times."""
     for race in conn.execute(
-            'SELECT id, results, lap_times, total_times FROM races '
+            'SELECT id, results, lap_times, total_times, item_review FROM races '
             'WHERE session_id = ?', (session_id,)).fetchall():
         res = json.loads(race['results'] or '{}')
         res['places']    = {k: rn(v) for k, v
@@ -2019,6 +2025,11 @@ def _rename_in_races(conn, session_id, rn):
         if 'drink_deductions' in res:
             res['drink_deductions'] = {rn(k): v for k, v in res['drink_deductions'].items()}
         updates = {'results': json.dumps(res)}
+        if race['item_review']:
+            review = json.loads(race['item_review'])
+            if 'players' in review:
+                review['players'] = [rn(name) for name in review['players']]
+                updates['item_review'] = json.dumps(review)
         for col in ('lap_times', 'total_times'):
             raw = race[col]
             if raw:
@@ -2131,7 +2142,7 @@ def tournament_state(tournament_id):
             'WHERE tournament_id = ?', (tournament_id,)).fetchall():
         sid  = child['id']
         rows = conn.execute(
-            'SELECT id, status, results FROM races WHERE session_id = ? ORDER BY id',
+            'SELECT id, status, results, item_review FROM races WHERE session_id = ? ORDER BY id',
             (sid,)).fetchall()
         sessions[sid] = {
             'scores':    _score_version(rows),
@@ -2610,7 +2621,7 @@ def night_state(night_id):
         sessions[row['id']] = {'pending': [], 'confirmed': [],
                                'watcher': watcher_online(row['id'])}
     rows = conn.execute(
-            'SELECT r.id, r.status, r.session_id, r.results FROM races r '
+            'SELECT r.id, r.status, r.session_id, r.results, r.item_review FROM races r '
             'JOIN sessions s ON s.id = r.session_id '
             'WHERE s.tournament_id = ? ORDER BY r.id',
             (night_id,)).fetchall()
@@ -2929,6 +2940,12 @@ def _dashboard_payload(conn, trow):
         'SELECT r.* FROM races r JOIN sessions s ON s.id = r.session_id '
         "WHERE s.tournament_id = ? AND r.status = 'confirmed' "
         'ORDER BY r.confirmed_at, r.id', (trow['id'],)).fetchall()
+
+    pending_items = conn.execute(
+        'SELECT r.status, r.item_review FROM races r JOIN sessions s ON s.id = r.session_id '
+        "WHERE s.tournament_id = ? AND r.status = 'proposed' AND r.item_review != ''",
+        (trow['id'],)).fetchall()
+    overview['items'] = item_stats.dashboard([*races, *pending_items])
 
     displays = {sid: [] for sid in blocks}
     for block in blocks.values():
@@ -3411,12 +3428,13 @@ def capture_race():
         # A retry of a post that did arrive (the reply was what got
         # lost): answer as before instead of adding the race again.
         seen = conn.execute(
-            'SELECT id, status FROM races WHERE session_id = ? AND capture_id = ?',
+            'SELECT id, status, item_review FROM races WHERE session_id = ? AND capture_id = ?',
             (session_id, capture_id)).fetchone()
         if seen:
             conn.close()
             return jsonify({'success': True, 'race_id': seen['id'],
                             'status': seen['status'], 'missing_players': [],
+                            'review_items': item_stats.load(seen['item_review']).get('status') == 'queued',
                             'duplicate': True})
 
     if following:
@@ -3491,17 +3509,19 @@ def capture_race():
         review_note = (review_note + ' Incomplete lap or finish times for '
                        + ', '.join(incomplete) + '.').strip()
 
+    item_request = results.pop('item_review', None)
+    item_review = item_stats.initial(item_request, players) if capture_id else ''
     cur = conn.execute(
         'INSERT INTO races (session_id, race_num, track_name, track_slug, '
         'results, status, captured, total_times, captured_at, lap_times, '
-        'confirmed_at, capture_id, review_note) '
-        'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        'confirmed_at, capture_id, review_note, item_review) '
+        'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         (session_id, race_num, track_name or 'Unknown Track', track_slug,
          json.dumps(results), status, 1, json.dumps(total_times),
          datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
          json.dumps(lap_times),
          _now_precise() if status == 'confirmed' else '', capture_id,
-         review_note)
+         review_note, item_review)
     )
     race_id = cur.lastrowid
     conn.commit()
@@ -3529,7 +3549,33 @@ def capture_race():
 
     return jsonify({'success': True, 'race_id': race_id,
                     'status': status, 'missing_players': missing,
+                    'review_items': item_stats.load(item_review).get('status') == 'queued',
                     'held_because': held_because})
+
+
+@app.route('/api/capture/race/<int:race_id>/items', methods=['POST'])
+@require_capture_token
+def capture_items(race_id):
+    """The original watcher can finish a job after the heat has changed."""
+    data = request.get_json(silent=True) or {}
+    conn = get_db(write=True)
+    try:
+        row = conn.execute(
+            "SELECT item_review FROM races WHERE id = ? AND captured = 1 "
+            "AND capture_id = ? AND item_review != ''",
+            (race_id, data.get('capture_id'))).fetchone()
+        if not row:
+            return jsonify({'error': 'Item review not found'}), 404
+        try:
+            review = item_stats.transition(json.loads(row['item_review']), data)
+        except ValueError as exc:
+            return jsonify({'error': str(exc)}), 400
+        conn.execute('UPDATE races SET item_review = ? WHERE id = ?',
+                     (json.dumps(review), race_id))
+        conn.commit()
+        return jsonify({'success': True})
+    finally:
+        conn.close()
 
 
 # How long after posting the watcher may take a race back. Long enough
@@ -4561,6 +4607,7 @@ def _race_display(row):
                        if rd['track_slug'] else url_for('track_placeholder', slug='unknown'))
     places = rd['results'].get('places', {}) if isinstance(rd['results'], dict) else {}
     rd['penalty_lines'] = _penalty_lines(rd['results'])
+    rd['item_review'] = item_stats.describe(item_stats.load(rd.get('item_review')))
     rd['ordered_places'] = sorted(places.items(), key=lambda kv: _place_sort_key(kv[0]))
     tt = rd.get('total_times')
     if isinstance(tt, str) and tt:

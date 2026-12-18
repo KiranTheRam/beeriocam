@@ -410,3 +410,47 @@ def test_penalty_refreshes_open_tournament_standings(client, browser_page):
     client.patch(f'/sessions/{sid}/races/{rid}', json={'drink_deductions': {'Maya': 8}})
     page.evaluate('pollTournamentState()')
     assert leader.inner_text() == 'Ishaan'
+
+
+def test_dashboard_item_review_and_crowned_leaders(client, browser_page):
+    page, base = browser_page
+    tid = make_tournament(client, name='Friday Night Cup', groups=named_groups(4),
+                          races=6).get_json()['id']
+    sid = tdata(client, tid)['final']['session_id']
+    beerio.set_setting('auto_confirm', '1')
+    headers = {'X-Capture-Token': 'testtoken'}
+    places = {'1st': 'A1', '2nd': 'A2', '3rd': 'A3', '4th': 'A4'}
+
+    def capture_items(key, status):
+        return client.post('/api/capture/race', headers=headers, json={
+            'session_id': sid, 'capture_id': key, 'track_name': 'Crown City',
+            'results': {'places': places, 'item_review': status}}).get_json()['race_id']
+
+    rid = capture_items('alpha', 'queued')
+    url = f'/api/capture/race/{rid}/items'
+    page.set_viewport_size({'width': 1280, 'height': 720})
+    page.goto(f'{base}/tournaments/{tid}/dashboard')
+    badge = page.locator('#itemStatus')
+    badge.wait_for()
+    assert '1 queued' in badge.inner_text()
+    client.post(url, headers=headers, json={'capture_id': 'alpha', 'status': 'running'})
+    page.evaluate('poll()')
+    assert 'Reviewing 1' in badge.inner_text()
+    capture_items('beta', 'recording')
+    for track in ('Mario Bros. Circuit', 'Rainbow Road', 'DK Spaceport', 'Peach Beach'):
+        timed_race(client, sid, list(places.values()), track)
+    client.post(f'/tournaments/{tid}/complete', json={})
+    page.evaluate('poll()')
+    assert 'Recording unavailable' in badge.inner_text()
+    assert page.locator('#itemLeaders').is_hidden()
+    client.post(url, headers=headers, json={
+        'capture_id': 'alpha', 'status': 'complete', 'events': [
+            {'seat': 2, 'item': 'red shell', 'action': 'used', 'second': 40},
+            {'seat': 4, 'item': 'red shell', 'action': 'hit', 'second': 41}]})
+    page.evaluate('poll()')
+    assert page.locator('#itemLeaders strong').all_text_contents() == ['A2', 'A2', 'A4']
+    assert '1 failed' in badge.inner_text()
+    assert page.evaluate('document.documentElement.scrollHeight <= innerHeight')
+    page.set_viewport_size({'width': 375, 'height': 812})
+    page.wait_for_selector('#dashFast')
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')

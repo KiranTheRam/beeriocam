@@ -292,14 +292,36 @@ Changing the model or effort is still done in the file:
     "model": "claude-sonnet-5-5",
     "effort": "low",
     "read_unclear_panels": true,
-    "read_track_names": true
+    "read_track_names": true,
+    "analyze_items": false
   }
 }
 ```
 
 Leave the `claude` section out (or the key empty) to keep everything
-local. Each call costs under a cent on Sonnet 5.5; set `model` to
-`claude-opus-5-5` for the strongest reader, at about twice the price.
+local.
+
+### Post-race item estimates
+
+To enable item review, set `model.claude.analyze_items` to `true` in
+`config.json` on each watcher and restart it. This requires a Claude key,
+lap timing and race recordings. The default is off. Check the recording
+setup with `python watch.py --check-recording` before the first race.
+
+After the app accepts a race and the recording finishes, a separate worker
+samples the clip from GO at up to two frames per second, capped at 360
+frames across the race. It sends resized JPEGs in up to eight batches
+per race to the configured Claude model. This incurs additional API
+usage. No audio, roster or video file is uploaded. Anything visible in
+the game frames may be sent, including on-screen names.
+
+The dashboard shows the review status. In the session, expand **Items**
+on a race to see the estimated events and their times from GO. Brief
+events can be missed or misidentified, especially in small split-screen
+views. Item counts never affect the standings. If the watcher loses its
+connection, status updates retry. After 15 minutes without an update,
+the dashboard flags a timeout. A late result can still arrive. An
+interrupted analysis does not automatically replay the recording.
 
 ### Controls
 

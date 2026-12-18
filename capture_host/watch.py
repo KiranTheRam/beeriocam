@@ -924,6 +924,8 @@ def run_preview(cap, device_name, mirror, flow=None, ui=None):
             flow.on_frame(frame)
         if races:
             races.update(frame, captured_at, flow)
+            if flow.item_reviewer:
+                flow.item_clip = races.review_clip()
 
         recorder.write(frame)
 
@@ -1148,6 +1150,10 @@ def build_flow(config, client, session, args, log=print, follow=None):
                        track_matcher=TrackMatcher(templates),
                        helper=helper,
                        poster=RacePoster(client, path=outbox_path(session, follow)))
+    if ((config.get("model") or {}).get("claude") or {}).get("analyze_items") is True:
+        from item_review import ItemReviewer
+        flow.item_reviewer = ItemReviewer(client, helper, lambda line: flow.log(line))
+        log("Item review enabled. Claude will receive sampled race frames.")
     if flow.poster.pending:
         log(f"{flow.poster.pending} race(s) from last time are still in "
             "the outbox - sending them now.")

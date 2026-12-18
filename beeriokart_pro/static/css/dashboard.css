@@ -536,3 +536,23 @@ aside .standing small { font-size: 1.15rem; }
   .recap-line { padding-block: .65rem; }
   .scorecard small { display: block; margin: 0; }
 }
+
+#itemStatus {
+  padding: .3rem .7rem; background: #162f37; color: #70edb8; border-radius: .5rem;
+  font-size: 1rem; flex: none; font-weight: 900;
+}
+#itemStatus.busy { color: #96c8ff; background: #1d3154; }
+#itemStatus.issue { color: #ffad93; background: #452b36; }
+#itemLeaders, #itemLeaders div { display: flex; align-items: center; min-width: 0; }
+#itemLeaders { flex: 1; gap: 1.5rem; }
+#itemLeaders .eyebrow { color: var(--mut); }
+#itemLeaders div { flex: 1; gap: .55em; font-size: 1.12rem; white-space: nowrap; }
+#itemLeaders div span { color: #c1c9e2; }
+#itemLeaders strong { min-width: 0; overflow: hidden; }
+#itemLeaders b { color: var(--yellow); font-size: 1.4rem; }
+@media (max-width: 760px) {
+  #itemStatus { order: 4; font-size: 1.2rem; max-width: 100%; }
+  #itemLeaders { flex: 0 0 100%; display: grid; gap: .45rem; }
+  #itemLeaders div { font-size: 1.35rem; }
+  #itemLeaders strong { margin-left: auto; }
+}
