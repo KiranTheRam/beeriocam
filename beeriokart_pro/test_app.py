@@ -1551,6 +1551,32 @@ def test_dashboard_races_by_heat(client):
     assert ga['races'][1]['id'] == third
 
 
+def test_dashboard_races_carry_lap_times(client):
+    login(client)
+    tid = make_tournament(client).get_json()['id']
+    a = tdata(client, tid)['groups'][0]['session_id']
+    rid = client.post('/api/capture/race', headers={'X-Capture-Token': 'testtoken'}, json={
+        'session_id': a,
+        'lap_times': {'maya ': [40.2, 38.9, 41.0], 'Ishaan': [42.5, 39.5, 40.1]},
+        'total_times': {'maya ': 120.1, 'Ishaan': 122.1},
+        'results': {'places': {'1st': 'Maya', '2nd': 'Ishaan', '3rd': 'Chris'}},
+    }).get_json()['race_id']
+    confirm(client, a, rid)
+    add_race(client, a, ['Chris', 'Maya'])              # typed in, so untimed
+
+    timed, typed = dash(client, tid)['tournament']['groups'][0]['races']
+    maya, ishaan, chris = timed['places']
+    assert maya['laps'] == [{'time': '40.2s', 'best': False},
+                            {'time': '38.9s', 'best': True},
+                            {'time': '41.0s', 'best': False}]
+    assert (maya['fastest'], maya['total']) == (1, '2:00.1')
+    # Only the race's best lap is flagged, but each driver's own best is known.
+    assert [lap['best'] for lap in ishaan['laps']] == [False, False, False]
+    assert (ishaan['fastest'], ishaan['total']) == (1, '2:02.1')
+    assert (chris['laps'], chris['fastest'], chris['total']) == ([], None, None)
+    assert all(p['laps'] == [] and p['total'] is None for p in typed['places'])
+
+
 def test_dashboard_rank_changes_use_latest_confirmation_in_each_heat(client):
     login(client)
     tid = make_tournament(client, switches=2).get_json()['id']
