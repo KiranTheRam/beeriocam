@@ -132,8 +132,11 @@ def read_events(helper, path, go, seats):
             if (1 <= sample <= len(batch) and sample % 4 == 1 and len(ranks) == seats
                     and all(0 <= n <= 24 for n in ranks)):
                 readings[sample] = [n if ranks.count(n) == 1 else 0 for n in ranks]
-        positions.extend({"second": batch[i-1][0], "ranks": readings[i]}
-                         for i in sorted(readings))
+        # An omitted sample breaks the interval too. Otherwise a missed
+        # reading between two leads would award four seconds in first.
+        for i in range(1, len(batch) + 1, 4):
+            positions.append({"second": batch[i - 1][0],
+                              "ranks": readings.get(i, [0] * seats)})
         for event in data["events"]:
             sample, number = event["sample"], event["player"]
             if not (1 <= number <= seats and 1 <= sample <= len(batch)):

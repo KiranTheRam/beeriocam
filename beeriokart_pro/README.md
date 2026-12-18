@@ -45,6 +45,9 @@ tournament page and dashboard play the same awards show, then reveal the
 champion automatically. A short intro leads into 4.2 seconds per award.
 The host can **Skip to champion**. Refreshing rejoins the show in progress.
 The server keeps the chosen champion even if the host closes the page.
+If someone changes a confirmed Grand Final result during the preshow,
+the show stops. Check the standings and start crowning again. After
+the reveal, use **Undo Crown** to change the champion.
 
 The show uses confirmed heats and finals available when it starts. For
 the fullest show, wait for the item reviews to finish first. Later results
@@ -130,6 +133,8 @@ beer. Enter the amount to take off each player's score. Clear it to undo
 the deduction. You can also enter deductions when adding or reviewing a
 race. A deduction can take a score below zero and leaves the finish and
 win count intact. Existing penalty notes carry no point value.
+If another host saved a deduction while you were editing, reopen the
+race to see the latest amounts before saving your changes.
 
 After crowning the champion, the tournament dashboard shows the fastest
 and slowest timed laps on each track and totals unfinished beers and

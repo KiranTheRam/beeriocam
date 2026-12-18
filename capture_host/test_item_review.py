@@ -103,4 +103,16 @@ def test_positions_and_rescues_use_the_existing_frame_batch(monkeypatch):
     assert len(calls.calls) == 1
     assert events == [{'second': 1.5, 'seat': 1, 'action': 'rescued', 'item': 'lakitu'}]
     assert positions == [{'second': 0, 'ranks': [2, 4, 1]},
-                         {'second': 2, 'ranks': [0, 0, 5]}]
+                         {'second': 2, 'ranks': [0, 0, 5]},
+                         {'second': 4, 'ranks': [0, 0, 0]}]
+
+
+def test_an_unreadable_position_breaks_a_lead_interval(monkeypatch):
+    batch = [(i / 2, {}) for i in range(9)]
+    monkeypatch.setattr(item_review, 'batches', lambda *_: [batch])
+    helper = Mock()
+    helper.ask_images.return_value = {
+        'readable': True, 'events': [],
+        'positions': [{'sample': 1, 'ranks': [1, 3]}, {'sample': 9, 'ranks': [1, 4]}]}
+    _, positions = item_review.read_events(helper, 'clip', 0, 2)
+    assert positions[1] == {'second': 2, 'ranks': [0, 0]}

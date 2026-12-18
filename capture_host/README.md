@@ -236,8 +236,13 @@ a completely missed clock can be distinguished from disabled timing.
 On review, choose **Mark missing lap and finish times as N/A** to keep
 the measured splits and exclude the gaps from records.
 
-If the lap reader saw a player racing but never saw them cross the
-line while someone else did, the race posts with that player ticked as
+If the results panel is unreadable and only some finish times were
+captured, the watcher sends the partial timing for review. Enter the
+finishing order manually. With neither a readable panel nor a detected
+finish, the watcher has no reliable evidence of a completed race.
+
+If the results panel was read and the lap reader saw a player racing
+but never saw them cross the line while someone else did, the race posts with that player ticked as
 DQ and a note on the review card saying why. It is only a suggestion:
 the race always waits for review, and the admin unticks the DQ if the
 finish was simply missed.
@@ -249,7 +254,9 @@ skipped (their rows lack the "+N" points column the race result has).
 
 Races with CPUs enabled: the coloured rows still identify the human
 players and their relative order, but the true positions (7th, 15th, …)
-are not read, adjust them on the confirm screen if they matter.
+are not read by the color reader. Check them on the confirm screen
+before crowning. **Comeback Kid** compares the sampled race position
+with the place recorded in the app.
 
 ### Claude second opinion (optional)
 

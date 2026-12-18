@@ -445,6 +445,9 @@ function applyTournamentData(o) {
                       o.status === 'complete' && o.champion);
   _tPrevStatus = o.status;
 
+  if (_tOverview?.ceremony && !o.ceremony && o.status === 'final') {
+    showToast('info', 'Final results changed. Check the standings and start crowning again.');
+  }
   _tOverview = o;
   renderStatusStrip(o);
   renderRunSheet(o);
@@ -640,7 +643,7 @@ async function submitComplete() {
   } else if (!confirm(`Play the awards, then crown ${leader} as tournament champion?`)) {
     return;
   }
-  return completeFinal(o.id, {champion, preshow: true});
+  return completeFinal(o.id, {champion, preshow: true, standings: st});
 }
 
 function skipAwards(started) {
@@ -659,6 +662,7 @@ async function completeFinal(id, options) {
       await refreshTournamentData();
     } else {
       showToast('error', data.error || 'Could not crown a champion');
+      if (resp.status === 409) await refreshTournamentData();
     }
   } catch (err) {
     console.error(err);

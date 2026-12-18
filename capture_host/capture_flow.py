@@ -595,9 +595,8 @@ class CaptureFlow:
     def _post_from_laps(self, frame):
         """No readable results panel appeared in time after the race
         ended (a prix finale shows only cumulative standings, which
-        order by total points, not by this race's finish). The lap
-        reader saw every finish, so its order is the result, posted
-        for review, never auto-confirmed."""
+        order by total points, not by this race's finish). Preserve
+        partial timing for review without guessing anyone's place."""
         if self.lap_session is None:
             return
         totals = {}
@@ -605,9 +604,10 @@ class CaptureFlow:
             person = self.number_map.get(number)
             if person:
                 totals[person] = secs
-        if not totals or len(totals) < len(self.number_map):
-            return   # a finish was missed, nothing trustworthy to post
-        order = sorted(totals, key=totals.get)
+        if not totals:
+            return  # No finish evidence, possibly a false start or pause.
+        complete = len(totals) == len(self.number_map)
+        order = sorted(totals, key=totals.get) if complete else []
         results = {"places": {_ordinal(i): name
                               for i, name in enumerate(order, 1)},
                    "dqs": [], "penalties": {}}
@@ -616,10 +616,14 @@ class CaptureFlow:
             person = self.number_map.get(number)
             if person and laps:
                 lap_times[person] = laps
-        self.log("no readable results panel after the race - posting "
-                 "the finish order from lap timing (for review).")
+        if complete:
+            self.log("no readable results panel - posting the timed order for review.")
+        else:
+            self.log("incomplete finish times - posting for manual placement.")
         self._send(results, totals, lap_times, frame, needs_review=True,
-                   via="lap timing")
+                   via="lap timing" if complete else "partial timing",
+                   review_note="" if complete else
+                   "No results screen and only partial timing. Enter the finishing order.")
 
     def _send(self, results, total_times, lap_times, frame,
               needs_review=False, via="colour", review_note=""):
