@@ -95,7 +95,7 @@ function lapTable(race) {
     <tbody>${race.places.map(p => {
       const place = parseInt(p.place, 10);
       const laps = each ? Array.from({length: count}, (_, i) => p.laps[i])
-        : [p.laps[p.fastest]];
+        : [p.laps[p.fastest ?? 0]];
       return `<tr class="${p.dq ? 'dq' : ''}"><th scope="row"><span class="pos">${place || esc(p.place)}</span> <span class="who">${esc(p.player)}</span></th>
         ${laps.map(cell).join('')}<td class="total">${p.total ? secs(p.total) : '–'}</td></tr>`;
     }).join('')}</tbody>
@@ -197,7 +197,10 @@ function scorecard(block) {
         if (!p) return '<td>–</td>';
         const place = parseInt(p.place, 10);
         const style = p.dq ? 'dq' : place === 1 ? 'win' : '';
-        return `<td class="${style}">${place ? '#' + place : esc(p.place)} <b>${p.dq ? 'DQ' : '+' + p.points}</b></td>`;
+        const score = p.points > 0 ? '+' + p.points : String(p.points);
+        const result = p.dq && !p.deduction ? 'DQ' : score;
+        const penalty = p.deduction ? `<small aria-label="Drink penalty">🍺−${p.deduction}</small>` : '';
+        return `<td class="${style}">${p.dq && p.deduction ? 'DQ' : place ? '#' + place : esc(p.place)} <b>${result}</b>${penalty}</td>`;
       }).join('')}</tr>`).join('')}</tbody>
   </table>`;
 }
@@ -226,7 +229,7 @@ function finalBoard(block) {
       const tied = scored && tiedLead && level(leader, row);
       const status = !scored ? 'Unscored' : tied ? 'Tied for lead' : !i ? 'Leader'
         : gap ? `${gap} pt${gap === 1 ? '' : 's'} back` : 'Behind on wins';
-      const width = leader?.points ? 100 * row.points / leader.points : 0;
+      const width = leader?.points > 0 ? 100 * Math.max(0, row.points) / leader.points : 0;
       return `<div class="standing ${tied ? 'tied' : scored && !i ? 'through' : ''}" data-player="${esc(row.player)}">
         <span class="rank">${scored ? rankOf(block.standings, i) : '–'}</span>
         ${seat(block, row.player)}
@@ -238,6 +241,59 @@ function finalBoard(block) {
     }).join('')}</section>`;
 }
 
+// The spectator screen has no controls. Cycle through larger fields and
+// long track lists, while the scrolling phone layout shows every entry.
+const phone = matchMedia('(max-width: 760px)');
+let recapPage = 0;
+let recapTimer;
+
+function renderRecap({tracks, drinks}) {
+  const panel = byId('tournamentRecap');
+  if (!panel) return;
+  const page = (rows, size) => {
+    const pages = Math.ceil(rows.length / size);
+    if (phone.matches || pages < 2) return {items: rows, counter: ''};
+    const index = recapPage % pages;
+    return {items: rows.slice(index * size, (index + 1) * size),
+            counter: `<span class="page-count">${index + 1} / ${pages}</span>`};
+  };
+  const maps = page(tracks, drinks.length ? 5 : 7);
+  const penalties = page(drinks, tracks.length ? 3 : 9);
+  const lap = rec => `<span><strong>${esc(rec.players.join(' / '))}</strong><b>${esc(rec.time)}</b></span>`;
+  panel.innerHTML = (tracks.length ? `
+    <section class="lap-recap">
+      <h2>Lap times by track ${maps.counter}</h2>
+      <div class="recap-line eyebrow"><span>Track</span><span>Fastest</span><span>Slowest</span></div>
+      ${maps.items.map(r => `<div class="recap-line">
+        <strong>${esc(r.track)}</strong>${lap(r.fastest)}${lap(r.slowest)}
+      </div>`).join('')}
+    </section>` : '') + (drinks.length ? `
+    <section class="drink-recap">
+      <h2>Unfinished beers ${penalties.counter}</h2>
+      <div class="drink-grid">${penalties.items.map(d => `<div>
+        <strong>${esc(d.player)}</strong>
+        <span>${d.count} ${d.count === 1 ? 'race' : 'races'} · <b>−${d.points} pts</b></span>
+      </div>`).join('')}</div>
+    </section>` : '');
+  panel.hidden = !tracks.length && !drinks.length;
+  clearTimeout(recapTimer);
+  if (maps.counter || penalties.counter) {
+    recapTimer = setTimeout(() => {
+      recapPage++;
+      renderRecap({tracks, drinks});
+      fitLabels();
+    }, 10000);
+  }
+}
+
+phone.addEventListener('change', () => {
+  if (tournament?.recap) {
+    renderRecap(tournament.recap);
+    renderItems(tournament);
+    fitLabels();
+  }
+});
+
 function renderFinal(main, o, previous) {
   const final = o.final;
   const lane = main.firstElementChild;
@@ -248,6 +304,8 @@ function renderFinal(main, o, previous) {
   if (o.status === 'complete') {
     left = podium(o);
     right = scorecard(final);
+    if (!previous?.recap) recapPage = 0;
+    renderRecap(o.recap);
   } else {
     left = laneHeader(o, o.run_sheet.switches[0], final);
     if (!result) {
@@ -344,8 +402,10 @@ function renderMain(o, previous) {
   main.dataset.count = final ? 1 : cards.length;
   const layout = `${o.id}-${mode}-${recap}-${cards.map(c => c.num).join('-')}`;
   if (layout !== main.dataset.layout) {
+    clearTimeout(recapTimer);
     main.dataset.layout = layout;
-    main.innerHTML = final ? '<section class="lane"></section><aside></aside>'
+    const recapPanel = mode === 'complete' ? '<div id="tournamentRecap"></div>' : '';
+    main.innerHTML = final ? `<section class="lane"></section>${recapPanel}<aside></aside>`
       : cards.map(c => `<section class="lane" data-switch="${c.num}"></section>`).join('');
   }
   if (!final) {
@@ -371,7 +431,30 @@ function renderWatchers(watchers) {
   }
 }
 
+function renderItems(o) {
+  const badge = byId('itemStatus');
+  const leaders = byId('itemLeaders');
+  const items = o.items;
+  badge.hidden = !items;
+  leaders.hidden = o.status !== 'complete' || !items?.leaders.length;
+  byId('dashFast').hidden = !leaders.hidden && !phone.matches;
+  if (!items) return;
+  const {queued, running, failed, complete} = items.counts;
+  const parts = [];
+  if (running) parts.push(`Reviewing ${running}`);
+  if (queued) parts.push(`${queued} queued`);
+  if (!running && !queued && complete) parts.push(`${complete} reviewed`);
+  if (failed) parts.push(`${failed} failed · ${Object.keys(items.failures)[0]}`);
+  badge.className = failed ? 'issue' : queued || running ? 'busy' : '';
+  badge.textContent = 'Items · ' + parts.join(' · ');
+  if (leaders.hidden) return;
+  leaders.innerHTML = '<span class="eyebrow">Estimates</span>' + items.leaders.map(row =>
+    `<div><span>${esc(row.label)}</span><strong>${esc(row.players.join(' / '))}</strong>
+      <b>${row.count}</b></div>`).join('');
+}
+
 function renderFoot(o) {
+  renderItems(o);
   renderWatchers(o.watchers);
   const fl = o.fastest_lap;
   const fast = byId('dashFast');
@@ -391,6 +474,8 @@ function apply(data) {
   byId('dashEmpty').hidden = !!o;
   byId('dashMain').hidden = byId('dashFoot').hidden = !o;
   if (!o) {
+    clearTimeout(recapTimer);
+    byId('itemStatus').hidden = true;
     byId('heatResults').hidden = true;
     tournament = null;
     document.title = byId('dashName').textContent = 'Beerio Kart Pro';
@@ -440,7 +525,8 @@ function fitName(el, style, room) {
 function fitLabels() {
   const labels = document.querySelectorAll(
     '#dashName, .finish-copy > *, .standing strong, .starter strong, .step strong, ' +
-    '.podium h2, .up-next div > span, .scorecard th, #dashFast strong, #dashFast span:last-child');
+    '.podium h2, .up-next div > span, .scorecard th, .scorecard td, #tournamentRecap strong, ' +
+    '#itemLeaders strong, #dashFast strong, #dashFast span:last-child');
   for (const el of labels) {
     el.style.fontSize = '';
     el.classList.remove('wrap-name');

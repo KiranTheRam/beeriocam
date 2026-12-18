@@ -18,7 +18,8 @@
       "model": "claude-sonnet-5-5",
       "effort": "low",
       "read_unclear_panels": true,
-      "read_track_names": true
+      "read_track_names": true,
+      "analyze_items": false
     }
   },
   "detector": {

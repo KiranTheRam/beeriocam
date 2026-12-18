@@ -586,6 +586,11 @@ class RaceRecorder:
     def recording(self):
         return self._clip is not None and not self._clip.failed
 
+    def review_clip(self):
+        """Freeze the clip and seats before a results post can switch heats."""
+        if self.recording and self._go is not None and self._race is None:
+            return self._clip, self._go, self._players
+
     def update(self, frame, t, flow):
         """Call with every frame, after the flow has seen it. Never
         raises: the race capture matters more than its video."""

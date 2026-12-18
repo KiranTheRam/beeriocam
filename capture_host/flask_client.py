@@ -108,6 +108,16 @@ class FlaskClient:
         self._check(resp)
         return resp.json()
 
+    def post_item_review(self, race_id, capture_id, status, **fields):
+        try:
+            resp = requests.post(
+                f"{self.base_url}/api/capture/race/{race_id}/items",
+                headers=self._headers(), timeout=self.timeout,
+                json={"capture_id": capture_id, "status": status, **fields})
+        except requests.RequestException as exc:
+            raise CaptureClientError("Item review update failed") from exc
+        self._check(resp)
+
     def undo_race(self, race_id):
         """Take back a race this watcher posted a few minutes ago."""
         try:

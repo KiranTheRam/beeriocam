@@ -802,7 +802,8 @@ def test_simultaneous_finishes_and_retries_are_session_scoped(client):
         return {'tournament_id': tid, 'switch': group['switch'],
                 'session_id': group['session_id'], 'capture_id': key,
                 'track_name': 'Track ' + group['label'],
-                'lap_times': {players[0]: [30 + group['switch']]},
+                'lap_times': {p: [30 + group['switch']] for p in players},
+                'total_times': {p: 30 + group['switch'] for p in players},
                 'results': {'places': dict(zip(('1st', '2nd', '3rd', '4th'),
                                                players))}}
 
@@ -835,7 +836,7 @@ def test_simultaneous_finishes_and_retries_are_session_scoped(client):
         assert g['standings'][0]['player'] == g['players'][0]
         assert g['standings'][0]['points'] == 30
         races = client.get(f"/sessions/{g['session_id']}/data").get_json()['races']
-        assert all(r['lap_times'] == {g['players'][0]: [30 + g['switch']]}
+        assert all(r['lap_times'] == {p: [30 + g['switch']] for p in g['players']}
                    for r in races)
 
     # An additional result from a filled heat, or a stale watcher still
@@ -1858,3 +1859,191 @@ def test_users_page_does_not_call_an_admin_pending(client):
     # One locked dropdown for the admin, the three levels for the rest.
     assert page.count('Everything (admin)') == 1
     assert page.count('Pending (no access)') == 2
+
+
+def test_auto_confirm_requires_a_real_track_and_clear_finish(client):
+    login(client)
+    sid = make_session(client)
+    beerio.set_setting('auto_confirm', '1')
+    order = {'1st': 'P One', '3rd': 'P Two'}  # CPU in second
+
+    def post(track, places):
+        return client.post('/api/capture/race', headers={'X-Capture-Token': 'testtoken'},
+                           json={'session_id': sid, 'track_name': track,
+                                 'track_slug': 'mkworld_crown_city',
+                                 'results': {'places': places}}).get_json()
+
+    for track in ('', ' UnKnown Track ', 'unknown_map', 'N/A', '???'):
+        held = post(track, order)
+        assert held['status'] == 'proposed' and 'track' in held['held_because']
+        assert client.post(f"/sessions/{sid}/races/{held['race_id']}/confirm",
+                           json={}).status_code == 400
+    for places in ({}, {'1st': 'P One', '?': 'P Two'},
+                   {**order, '3th': 'P One'}, {**order, '4th': None}):
+        assert post('Crown City', places)['status'] == 'proposed'
+    assert post('Crown City', order)['status'] == 'confirmed'
+
+
+def test_timing_review_keeps_real_splits_and_marks_gaps(client):
+    login(client)
+    tid = make_tournament(client, groups=named_groups(3)).get_json()['id']
+    sid = tdata(client, tid)['final']['session_id']
+    beerio.set_setting('auto_confirm', '1')
+    players = ['A1', 'A2', 'A3']
+    results = {'places': dict(zip(('1st', '2nd', '3rd'), players)), 'expected_laps': 3}
+
+    def post(**data):
+        return client.post('/api/capture/race', headers={'X-Capture-Token': 'testtoken'},
+                           json={'session_id': sid, 'track_name': 'Crown City',
+                                 'results': results, **data}).get_json()
+
+    assert post()['status'] == 'proposed'  # timing on, missed the entire race
+    laps = {p: [40, 39, 41] for p in players}
+    totals = dict.fromkeys(players, 120)
+    assert post(lap_times=laps, total_times=totals)['status'] == 'confirmed'
+    assert post(lap_times=laps)['status'] == 'proposed'
+    assert post(lap_times={p: [40, 39] for p in players},
+                total_times=totals)['status'] == 'proposed'
+    held = post(lap_times={'A1': [41, None, 37], 'A2': [40, 39, 41]},
+                total_times={'A2': 120})
+    assert held['status'] == 'proposed'
+    assert 'A1, A3' in held['held_because']
+    url = f"/sessions/{sid}/races/{held['race_id']}"
+    body = client.post(url + '/confirm', json={'times_na': True}).get_json()['race']
+    assert body['lap_times'] == {'A1': [41, 37], 'A2': [40, 39, 41]}
+    a, b, c = body['lap_display']
+    assert a['laps'] == [['41.0s', False], ['N/A', False], ['37.0s', True]]
+    assert b['total'] == '2:00.0' and a['total'] == c['total'] == 'N/A'
+    assert c['laps'] == [['N/A', False]] * 3
+    o = dash(client, tid)['tournament']
+    assert o['fastest_lap']['seconds'] == 37
+    assert [p['fastest'] for p in o['last_race']['places']] == [2, 1, None]
+    assert client.post(url + '/reopen').status_code == 200
+    assert client.post(url + '/confirm', json={}).get_json()['race']['lap_display'] == [a, b, c]
+
+
+def test_drink_deductions_are_per_race_and_replaceable(client):
+    login(client)
+    sid = make_session(client)
+    results = {'places': {'1st': 'P One', '2nd': 'P Two'},
+               'penalties': {'P One': '10'}, 'drink_deductions': {'p TWO': 20}}
+    url = f'/sessions/{sid}'
+    body = client.post(url + '/races', json={
+        'track_name': 'Summit', 'results': results}).get_json()
+    assert [p['points'] for p in body['standings']] == [15, -8]
+    add_race(client, sid, ['P One', 'P Two'], 'Beach')
+    first, second = client.get(url + '/data').get_json()['races']
+    assert 'drink_deductions' not in second['results']
+    assert 'P Two −20 pts' in client.get(url).get_data(as_text=True)
+    assert 'P Two −20 pts' in client.get(url + '/export.csv').get_data(as_text=True)
+    assert '−20 pts' in client.get('/players/P%20Two').get_data(as_text=True)
+    assert '>-8.0<' in client.get('/tracks/Summit').get_data(as_text=True)
+    race = url + '/races/' + str(first['id'])
+    for invalid in ({'P One': -1}, {'P One': True}, {'P Two': 1.5}, {'Other': 1},
+                    {'P One': '4'}, {'p one': 1, 'P One': 1}, []):
+        assert client.patch(race, json={'drink_deductions': invalid}).status_code == 400
+    for amount in (3, 3, 0):
+        r = client.patch(race, json={'drink_deductions': {'P Two': amount}})
+        assert r.get_json()['standings'][1]['points'] == 24 - amount
+    updated = client.get(url + '/data').get_json()['races'][0]
+    assert updated['results']['drink_deductions'] == {}
+    assert updated['results']['penalties'] == {'P One': '10'}
+
+
+def test_crowned_recap_includes_all_heats_and_excludes_proposals(client):
+    login(client)
+    tid = make_tournament(client).get_json()['id']
+    a, b = [g['session_id'] for g in tdata(client, tid)['groups']]
+    rid = _captured(client, a, {'1st': 'Maya', '2nd': 'Ishaan'}, 'Summit',
+                    {'Maya': [47, 55], 'Ishaan': [45, 63]})
+    assert client.patch(f'/sessions/{a}/races/{rid}', json={
+        'drink_deductions': {'Maya': 8}}).status_code == 200
+    assert client.patch(f'/tournaments/{tid}', json={
+        'renames': [{'from': 'Maya', 'to': 'Maja'}]}).status_code == 200
+    add_race(client, a, ['Maja', 'Ishaan', 'Sam'])
+    _captured(client, b, {'1st': 'Dylan'}, 'Summit', {'Dylan': [38, 50]})
+    add_race(client, b, ['Dylan', 'Alex', 'Jordan'])
+    assert tdata(client, tid)['groups'][0]['standings'][0]['player'] == 'Ishaan'
+    assert client.post(f'/tournaments/{tid}/advance', json={
+        'players': ['Maja', 'Ishaan', 'Dylan', 'Alex']}).status_code == 200
+    sid = tdata(client, tid)['final']['session_id']
+    rid = _captured(client, sid, {'1st': 'Maja', '2nd': 'Alex'}, 'Summit',
+                    {'Maja': [38, 41], 'Alex': [49, 51]})
+    client.patch(f'/sessions/{sid}/races/{rid}', json={'drink_deductions': {'Maja': 9}})
+    capture(client, sid, {'1st': 'Maja'}, {'Maja': [1]})
+    o = dash(client, tid)['tournament']
+    assert 'recap' not in o and o['last_race']['places'][0]['points'] == 6
+    assert client.post(f'/tournaments/{tid}/complete', json={}).get_json()['champion'] == 'Alex'
+    assert dash(client, tid)['tournament']['recap'] == {
+        'tracks': [{'track': 'Summit',
+                    'fastest': {'players': ['Dylan', 'Maja'], 'time': '38.0s'},
+                    'slowest': {'players': ['Ishaan'], 'time': '1:03.0'}}],
+        'drinks': [{'player': 'Maja', 'points': 17, 'count': 2}]}
+    client.post(f'/tournaments/{tid}/uncrown')
+    assert 'recap' not in dash(client, tid)['tournament']
+
+
+def test_items_scoped_to_capture_and_confirmed_heat(client):
+    login(client)
+    tid = make_tournament(client).get_json()['id']
+    sid = tdata(client, tid)['groups'][0]['session_id']
+    headers = {'X-Capture-Token': 'testtoken'}
+    payload = {'session_id': sid, 'capture_id': 'clip-1', 'track_name': 'Summit',
+               'results': {'places': {'1st': 'Ishaan', '2nd': 'Maya'},
+                           'item_review': 'queued'}}
+    race = client.post('/api/capture/race', headers=headers, json=payload).get_json()
+    rid = race['race_id']
+    assert race['review_items'] and race['status'] == 'proposed'
+    url = f'/api/capture/race/{rid}/items'
+
+    def post(status, **data):
+        return client.post(url, headers=headers,
+                           json={'status': status, 'capture_id': 'clip-1', **data})
+
+    assert client.post(url, json={}).status_code == 403
+    assert post('running', capture_id='other').status_code == 404
+    assert post('running').status_code == 200
+    assert dash(client, tid)['tournament']['items']['counts'] == {'running': 1}
+    event = {'item': 'red shell', 'seat': 1, 'action': 'used', 'second': 30.5}
+    for bad in (dict(event, seat=5), dict(event, action='won'), dict(event, second=-1)):
+        assert post('complete', events=[bad]).status_code == 400
+    events = [event, dict(event, seat=2, action='hit', second=32),
+              dict(event, item='mushroom', seat=3, second=65)]
+    assert post('complete', events=events).status_code == 200
+    # A lost response retried or a late failure must not replace the counts.
+    assert post('complete', events=[]).status_code == 200
+    assert post('failed', error='claude').status_code == 400
+    assert not client.post('/api/capture/race', headers=headers, json=payload).get_json()['review_items']
+    assert dash(client, tid)['tournament']['items']['leaders'] == []
+    confirm(client, sid, rid, 'Summit')
+    client.patch(f'/sessions/{sid}/races/{rid}', json={'drink_deductions': {'Maya': 4}})
+    client.patch(f'/tournaments/{tid}', json={'renames': [{'from': 'Maya', 'to': 'Maja'}]})
+    o = dash(client, tid)['tournament']
+    assert o['last_race']['places'][1]['points'] == 8
+    assert o['items']['leaders'] == [
+        {'label': 'Items used', 'players': ['Chris', 'Maja'], 'count': 1},
+        {'label': 'Red shells thrown', 'players': ['Maja'], 'count': 1},
+        {'label': 'Red shell hits taken', 'players': ['Ishaan'], 'count': 1}]
+    assert '0:30.5 · Maja used red shell' in client.get(f'/sessions/{sid}').get_data(as_text=True)
+    client.delete(f'/sessions/{sid}/races/{rid}')
+    assert dash(client, tid)['tournament']['items'] is None
+    assert post('running').status_code == 404
+
+
+def test_stalled_item_job_shows_error_without_affecting_score(client, monkeypatch):
+    import item_stats
+    login(client)
+    tid = make_tournament(client, groups=named_groups(3)).get_json()['id']
+    sid = tdata(client, tid)['final']['session_id']
+    beerio.set_setting('auto_confirm', '1')
+    body = client.post('/api/capture/race', headers={'X-Capture-Token': 'testtoken'},
+                       json={'session_id': sid, 'capture_id': 'stalled', 'track_name': 'City',
+                             'results': {'places': {'1st': 'A1', '2nd': 'A2', '3rd': 'A3'},
+                                         'item_review': 'queued'}}).get_json()
+    assert body['status'] == 'confirmed'
+    from types import SimpleNamespace
+    later = time.time() + 901
+    monkeypatch.setattr(item_stats, 'time', SimpleNamespace(time=lambda: later))
+    o = dash(client, tid)['tournament']
+    assert o['items']['failures'] == {'Watcher timed out': 1}
+    assert o['final']['standings'][0]['points'] == 15

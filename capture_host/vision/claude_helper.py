@@ -216,6 +216,9 @@ class ClaudeHelper:
         return None
 
     def _ask(self, image, prompt, schema):
+        return self.ask_images([image], prompt, schema)
+
+    def ask_images(self, blocks, prompt, schema):
         import anthropic
         try:
             response = self.client.beta.messages.create(
@@ -227,8 +230,7 @@ class ClaudeHelper:
                                "format": {"type": "json_schema",
                                           "schema": schema}},
                 messages=[{"role": "user",
-                           "content": [image,
-                                       {"type": "text", "text": prompt}]}],
+                           "content": [*blocks, {"type": "text", "text": prompt}]}],
             )
         except anthropic.APIConnectionError as exc:
             raise VisionError(f"could not reach Claude: {exc}") from exc

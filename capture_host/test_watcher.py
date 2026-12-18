@@ -420,5 +420,19 @@ def test_only_webcams_falls_back_to_the_first():
     assert watch._is_webcam("ACER QHD User Facing: ACER QHD")
 
 
+def test_timing_on_reports_expected_laps_even_when_clock_missed_the_race():
+    from test_follow import FakeLapReader, make_flow as flow_with_reader
+
+    for enabled in (True, False):
+        app = FakeApp()
+        laps = FakeLapReader()
+        laps.final_lap = 5
+        flow, _ = flow_with_reader(NIGHT, app, laps if enabled else None)
+        with patch.object(app, 'post_capture', wraps=app.post_capture) as post:
+            flow._post(read(), FRAME)
+            results = post.call_args.args[1]
+            assert results.get('expected_laps') == (5 if enabled else None)
+
+
 if __name__ == "__main__":
     sys.exit(main())

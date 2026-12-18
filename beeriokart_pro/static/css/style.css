@@ -425,6 +425,19 @@ img { max-width: 100%; }
   flex-wrap: wrap;
 }
 .race-warn { font-size: var(--fs-meta); color: var(--red); margin-top: 4px; }
+.race-drinks {
+  grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap;
+  gap: 6px 12px; margin-top: 8px; color: var(--yellow); font-size: var(--fs-meta);
+  overflow-wrap: anywhere;
+}
+.race-drinks .btn { padding: 6px 9px; font: 800 14px var(--body-font); }
+#raceModal.drinks-only .modal-body > :not(#drinkFields) { display: none; }
+#drinkInputs { display: grid; gap: 8px; margin-top: 10px; }
+.drink-row {
+  display: grid; grid-template-columns: minmax(0,1fr) 6em auto; gap: 8px;
+  align-items: center; font-weight: 800; overflow-wrap: anywhere;
+}
+.drink-row input { text-align: right; }
 .race-dq { color: var(--red); font-weight: 700; }
 .row-actions { display: flex; flex-direction: column; gap: 8px; }
 
@@ -1900,3 +1913,11 @@ body.role-viewer .viewer-only, :fullscreen .viewer-only { display: inline-block;
   .podium-name { font-size: 14px; }
 }
 .session-meta-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+
+.item-review {
+  grid-column: 1 / -1; color: #96c8ff; margin-top: 6px;
+  font-size: var(--fs-meta); font-weight: 800; overflow-wrap: anywhere;
+}
+.item-review.issue { color: #ffad93; }
+.item-review summary { cursor: pointer; }
+.item-review div { font-variant-numeric: tabular-nums; color: var(--ink); }

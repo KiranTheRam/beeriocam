@@ -229,8 +229,12 @@ the name tooltip on the course-select map (as a text image, no OCR,
 no model) and sends it with the race. The first time a track is picked on
 the confirm screen, the app files that tooltip as the track's
 signature; from then on races on that track arrive with the track
-already set. With auto-confirm on, a recognised track means the race
-needs no touch at all.
+already set. Auto-confirm requires a known track and a distinct place for
+each player. When timing is enabled, any missing laps or finish times
+also send the race to review. Update the watcher along with the app so
+a completely missed clock can be distinguished from disabled timing.
+On review, choose **Mark missing lap and finish times as N/A** to keep
+the measured splits and exclude the gaps from records.
 
 If the lap reader saw a player racing but never saw them cross the
 line while someone else did, the race posts with that player ticked as
@@ -288,14 +292,36 @@ Changing the model or effort is still done in the file:
     "model": "claude-sonnet-5-5",
     "effort": "low",
     "read_unclear_panels": true,
-    "read_track_names": true
+    "read_track_names": true,
+    "analyze_items": false
   }
 }
 ```
 
 Leave the `claude` section out (or the key empty) to keep everything
-local. Each call costs under a cent on Sonnet 5.5; set `model` to
-`claude-opus-5-5` for the strongest reader, at about twice the price.
+local.
+
+### Post-race item estimates
+
+To enable item review, set `model.claude.analyze_items` to `true` in
+`config.json` on each watcher and restart it. This requires a Claude key,
+lap timing and race recordings. The default is off. Check the recording
+setup with `python watch.py --check-recording` before the first race.
+
+After the app accepts a race and the recording finishes, a separate worker
+samples the clip from GO at up to two frames per second, capped at 360
+frames across the race. It sends resized JPEGs in up to eight batches
+per race to the configured Claude model. This incurs additional API
+usage. No audio, roster or video file is uploaded. Anything visible in
+the game frames may be sent, including on-screen names.
+
+The dashboard shows the review status. In the session, expand **Items**
+on a race to see the estimated events and their times from GO. Brief
+events can be missed or misidentified, especially in small split-screen
+views. Item counts never affect the standings. If the watcher loses its
+connection, status updates retry. After 15 minutes without an update,
+the dashboard flags a timeout. A late result can still arrive. An
+interrupted analysis does not automatically replay the recording.
 
 ### Controls
 

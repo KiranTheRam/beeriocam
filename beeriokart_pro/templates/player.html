@@ -328,6 +328,7 @@
         </td>
         <td class="num points-cell">
           {{ r.points }}
+          {% if r.deduction %}<div class="race-warn">🍺 −{{ r.deduction }} pts</div>{% endif %}
         </td>
       </tr>
       {% endfor %}

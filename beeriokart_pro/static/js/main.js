@@ -1137,7 +1137,19 @@ function confirmDeleteTournament(tournamentId, tournamentName, kind = 'tournamen
 }
 
 // ── Race Modal ────────────────────────────────────────────────
+function resetRaceFields({deductions = {}, timing, drinksOnly = false} = {}) {
+  STATE.drinksOnly = drinksOnly;
+  STATE.deductions = new Map(Object.entries(deductions).map(([name, amount]) =>
+    [name.trim().toLowerCase(), amount]));
+  const modal = document.getElementById('raceModal');
+  modal.classList.toggle('drinks-only', drinksOnly);
+  modal.scrollTop = 0;
+  document.getElementById('timingReview').hidden = !timing;
+  document.getElementById('timesNA').checked = !!timing?.na;
+}
+
 function openRaceModal() {
+  resetRaceFields();
   const num = STATE.nextRaceNum || 1;
   STATE.editingPendingId = null;
   STATE.editingRaceId    = null;
@@ -1259,6 +1271,18 @@ function renderRaceOrder() {
       `<button type="button" class="order-x" data-act="remove" title="Take out of the order">✕</button></div>`;
   }).join('') || '<div class="order-empty">Nobody placed yet.</div>';
 
+  // Store amounts by player so changing the finishing order never
+  // transfers a penalty to whoever moves into that place.
+  const drinks = document.getElementById('drinkInputs');
+  drinks.innerHTML = order.map(({name}) => {
+    const value = STATE.deductions.get(name.trim().toLowerCase()) ?? '';
+    return `<label class="drink-row"><span>${pdotHTML(name)}${esc(name)}</span>
+      <input type="number" class="form-control" min="0" step="1" inputmode="numeric"
+        data-player="${esc(name)}" aria-label="Points to deduct from ${esc(name)}"
+        placeholder="0" value="${esc(value)}"> pts</label>`;
+  }).join('');
+  document.getElementById('drinkFields').hidden = !order.length;
+
   const placed = new Set(order.map(e => e.name.toLowerCase()));
   const waiting = STATE.players.filter(p => !placed.has(p.toLowerCase()));
   pool.innerHTML = waiting.map(p =>
@@ -1279,6 +1303,11 @@ function renderRaceOrder() {
   const clear = document.getElementById('orderClearBtn');
   if (clear) clear.style.visibility = order.length ? '' : 'hidden';
 }
+
+document.addEventListener('input', e => {
+  if (!e.target.matches('#drinkInputs input')) return;
+  STATE.deductions.set(e.target.dataset.player.trim().toLowerCase(), e.target.value);
+});
 
 // One set of listeners for the whole picker (rows are redrawn often).
 document.addEventListener('click', e => {
@@ -1349,8 +1378,25 @@ async function addPlayerToSession() {
 }
 
 async function saveRace() {
-  if (!STATE.selectedTrack) {
+  if (!STATE.drinksOnly && !STATE.selectedTrack) {
     showToast('error', 'Please select a track!');
+    return;
+  }
+
+  const drink_deductions = Object.create(null);
+  for (const input of document.querySelectorAll('#drinkInputs input')) {
+    const amount = Number(input.value);
+    if (!input.reportValidity() || !Number.isSafeInteger(amount)) {
+      showToast('error', 'Enter whole points of zero or more to deduct.');
+      input.focus();
+      return;
+    }
+    if (amount) drink_deductions[input.dataset.player] = amount;
+  }
+  const timesNA = document.getElementById('timesNA');
+  if (!document.getElementById('timingReview').hidden && !timesNA.checked) {
+    showToast('error', 'Mark the missing times as N/A to confirm this race.');
+    timesNA.focus();
     return;
   }
 
@@ -1396,10 +1442,11 @@ async function saveRace() {
     const resp = await fetch(url, {
       method:  fixingId ? 'PATCH' : 'POST',
       headers: {'Content-Type': 'application/json'},
-      body:    JSON.stringify({
+      body:    JSON.stringify(STATE.drinksOnly ? {drink_deductions} : {
         track_name: STATE.selectedTrack.name,
         track_slug: STATE.selectedTrack.slug,
-        results:    { places, dqs, penalties },
+        times_na:   timesNA.checked,
+        results:    { places, dqs, penalties, drink_deductions },
       }),
     });
     const data = await resp.json();
@@ -1408,6 +1455,7 @@ async function saveRace() {
       // Update players if server added new ones
       if (data.players) STATE.players = data.players;
       showToast('success',
+        STATE.drinksOnly ? `Drink penalties saved for race #${data.race_num}` :
         fixingId
           ? `Race #${data.race_num} updated: ${STATE.selectedTrack.name}`
           : editingId
@@ -1434,7 +1482,9 @@ async function saveRace() {
 // Open the race modal filled in with an existing race: its finishing
 // order, DQs, penalties and track. Shared by reviewing a captured race
 // and fixing a confirmed one.
-function fillRaceModal({ title, button, places, dqs, pens, trackSlug, trackName }) {
+function fillRaceModal({ title, button, places, dqs, pens, trackSlug, trackName,
+                         deductions, timing, drinksOnly }) {
+  resetRaceFields({deductions, timing, drinksOnly});
   STATE.selectedTrack = null;
 
   // Every name in the race must be a selectable option
@@ -1503,15 +1553,20 @@ function reviewPendingRace(raceId) {
     places: captured.places    || {},
     dqs:    captured.dqs       || [],
     pens:   captured.penalties || {},
+    deductions: captured.drink_deductions,
+    timing: captured.timing,
     trackSlug: card.dataset.trackSlug || '',
-    // A captured race with no recognised track makes the admin pick.
-    trackName: '',
+    trackName: card.dataset.trackName || '',
   });
 }
 
 // Fix a confirmed race in place (a wrong name, order or track). The
 // race keeps its number; the standings follow on save.
-async function editRace(raceId) {
+function editDrinks(raceId) {
+  return editRace(raceId, true);
+}
+
+async function editRace(raceId, drinksOnly = false) {
   let race = null;
   try {
     const resp = await fetch(`/sessions/${STATE.sessionId}/data`);
@@ -1528,7 +1583,9 @@ async function editRace(raceId) {
   STATE.editingPendingId = null;
   STATE.editingRaceId    = raceId;
   fillRaceModal({
-    title:  `✏️ EDIT RACE #${race.race_num}`,
+    title:  drinksOnly ? `🍺 RACE #${race.race_num} · ${race.track_name}` : `✏️ EDIT RACE #${race.race_num}`,
+    drinksOnly,
+    deductions: results.drink_deductions,
     button: '💾 SAVE CHANGES',
     places: results.places    || {},
     dqs:    results.dqs       || [],
@@ -1591,6 +1648,16 @@ function pdotHTML(name) {
   return `<span class="pdot" style="background:${c}; color:${c}"></span>`;
 }
 
+function itemReviewHTML(review) {
+  if (!review) return '';
+  const text = `Items · ${esc(review.label)}`;
+  if (!review.lines?.length) {
+    return `<div class="item-review${review.failed ? ' issue' : ''}">${text}</div>`;
+  }
+  return `<details class="item-review"><summary>${text}</summary>${
+    review.lines.map(line => `<div>${esc(line)}</div>`).join('')}</details>`;
+}
+
 // One pending (captured, needs review) card. Mirrors the pending card
 // markup in templates/session.html, keep them in sync.
 function pendingCardHTML(race) {
@@ -1643,6 +1710,7 @@ function pendingCardHTML(race) {
     <div class="race-info">
       <div class="track-name">${trackName}</div>
       <div class="race-places pending-places">${placeStr}</div>
+      ${itemReviewHTML(race.item_review)}
       ${note}
       ${missing}
       ${times}
@@ -1676,7 +1744,7 @@ let _refreshing  = false;
 
 function _stateKey(state) {
   const norm = ids => [...ids].map(Number).sort((a, b) => a - b);
-  return JSON.stringify({ p: norm(state.pending), c: norm(state.confirmed) });
+  return JSON.stringify({ p: norm(state.pending), c: norm(state.confirmed), scores: state.scores });
 }
 
 function _stateFromDOM() {
@@ -1745,6 +1813,7 @@ function applySessionData(data) {
   renderDrunkCurve(data.drunk_curve || [], STATE.players);
 
   _liveKey = _stateKey({
+    scores:    data.scores,
     pending:   data.pending.map(r => r.id),
     confirmed: data.races.map(r => r.id),
   });
@@ -2161,14 +2230,13 @@ function rebuildRaceList(races) {
       || Object.entries(results.places || {})
            .sort((a, b) => parseInt(a[0]) - parseInt(b[0]));
     const dqs       = results.dqs       || [];
-    const penalties = results.penalties || {};
 
     const placeStr = ordered.map(([pos, name]) => {
       const isDq = dqs.includes(name);
       return `<span class="${isDq ? 'race-dq' : ''}">${esc(pos)}: ${esc(name)}${isDq ? ' \u{1F6AB}' : ''}</span>`;
     }).join('');
 
-    const penNames = Object.keys(penalties).map(esc).join(', ');
+    const lines = (race.penalty_lines || []).map(line => `<span>${esc(line)}</span>`).join('');
 
     const row = document.createElement('div');
     row.className       = 'race-row';
@@ -2186,7 +2254,11 @@ function rebuildRaceList(races) {
           ? ' <span title="Auto-captured from the TV feed">\u{1F4F8}</span>' : ''}</div>
         <div class="race-places">${placeStr || '<i>No results</i>'}</div>
         ${lapTableHTML(race)}
-        ${penNames ? `<div class="race-warn">\u{1F37A} ${penNames}</div>` : ''}
+        ${itemReviewHTML(race.item_review)}
+        <div class="race-drinks">
+          <button type="button" class="btn btn-gray btn-nav" onclick="editDrinks(${race.id})">🍺 Penalties</button>
+          ${lines}
+        </div>
       </div>
       <div class="row-actions"></div>
     `;
