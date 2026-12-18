@@ -242,6 +242,93 @@ def test_every_race_fits_on_desktop(client, browser_page):
     assert page.locator('[data-result]').count() == 30
 
 
+def timed_race(client, sid, order, track='Test Track', laps=3):
+    """A captured race where every driver has lap times, slower down the order."""
+    times = {name: [40 + i + lap % 2 * .5 - (lap == 1 and not i) for lap in range(laps)]
+             for i, name in enumerate(order)}
+    places = dict(zip(['1st', '2nd', '3rd', '4th'], order))
+    confirm(client, sid, capture(client, sid, places, times), track)
+
+
+# Every lap table is whole, inside its banner and clear of the winner's name,
+# and the banner's own labels were not squeezed to make room for it.
+LAPS_FIT = """() => Array.from(document.querySelectorAll('.finish.timed')).every(banner => {
+  const box = banner.getBoundingClientRect();
+  const table = banner.querySelector('.laps').getBoundingClientRect();
+  const copy = banner.querySelector('.finish-copy').getBoundingClientRect();
+  const cells = Array.from(banner.querySelectorAll('.laps td'));
+  return !banner.querySelector('.eyebrow').style.fontSize &&
+    table.height > 0 && table.top >= box.top - 1 && table.bottom <= box.bottom + 1 &&
+    table.left >= box.left - 1 && table.right <= box.right + 1 &&
+    (copy.bottom <= table.top + 1 || copy.right <= table.left + 1) &&
+    cells.every(cell => cell.scrollWidth <= cell.clientWidth + 1 &&
+                        cell.getBoundingClientRect().right <= table.right + 1);
+})"""
+
+
+def test_lap_times_sit_on_the_race_banner(client, browser_page):
+    page, base = browser_page
+    page.emulate_media(reduced_motion='reduce')
+    screens = [(1920, 1080), (1280, 720), (1024, 768), (1080, 1920), (1536, 610), (375, 812)]
+
+    def fits(tables):
+        assert page.locator('.laps').count() == tables
+        for width, height in screens:
+            page.set_viewport_size({'width': width, 'height': height})
+            page.wait_for_function(LAPS_FIT, timeout=2500)
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+    # Four narrow lanes. The last heat was typed in, so it has no times to show.
+    tid = make_tournament(client, groups=named_groups(4, 4, 4, 4), races=6,
+                          switches=4, capture_switches=4).get_json()['id']
+    groups = tdata(client, tid)['groups']
+    for group in groups:
+        for track in ['Riverside Park', 'Sunset Circuit', 'Harbor Loop', 'Maple Treeway']:
+            add_race(client, group['session_id'], group['players'], track)
+    for group in groups[:3]:
+        timed_race(client, group['session_id'], group['players'], "DK’s Jungle Parkway (N64)")
+    add_race(client, groups[3]['session_id'], groups[3]['players'])
+    page.goto(f'{base}/tournaments/{tid}/dashboard')
+    page.wait_for_selector('.laps')
+    page.evaluate('document.fonts.ready')
+    assert page.locator('.lane').nth(3).locator('.laps, .timed').count() == 0
+    first = page.locator('.laps').first
+    assert first.locator('thead').inner_text().split() == [
+        'FINISH', 'LAP', '1', 'LAP', '2', 'LAP', '3', 'TOTAL']
+    assert [row.split() for row in first.locator('tbody tr').all_inner_texts()] == [
+        ['1', 'A1', '40.0', '39.5', '40.0', '–'], ['2', 'A2', '41.0', '41.5', '41.0', '–'],
+        ['3', 'A3', '42.0', '42.5', '42.0', '–'], ['4', 'A4', '43.0', '43.5', '43.0', '–']]
+    assert first.locator('.best').all_inner_texts() == ['39.5']
+    fits(3)
+
+    # Two wide lanes, one of them on a seven-lap course.
+    tid = make_tournament(client, groups=named_groups(4, 4, 4, 4), races=3,
+                          switches=2, capture_switches=2).get_json()['id']
+    groups = tdata(client, tid)['groups']
+    timed_race(client, groups[0]['session_id'], groups[0]['players'], 'Baby Park', laps=7)
+    timed_race(client, groups[1]['session_id'], groups[1]['players'])
+    page.set_viewport_size({'width': 1920, 'height': 1080})
+    page.goto(f'{base}/tournaments/{tid}/dashboard')
+    page.wait_for_selector('.laps')
+    assert page.locator('.laps').first.locator('thead').inner_text().split() == [
+        'FINISH', 'BEST', 'LAP', 'TOTAL']
+    assert page.locator('.laps').first.locator('tbody tr').first.inner_text().split() == [
+        '1', 'A1', '39.5', '–']
+    fits(2)
+
+    # The Grand Final, from its first race to its last.
+    for i, group in enumerate(groups):
+        for _ in range(2 if i < 2 else 3):
+            add_race(client, group['session_id'], group['players'])
+    finalists = [group['players'][0] for group in groups]
+    client.post(f'/tournaments/{tid}/advance', json={'players': finalists, 'switch': 1})
+    sid = tdata(client, tid)['final']['session_id']
+    for _ in range(3):
+        timed_race(client, sid, finalists)
+        page.evaluate('poll()')
+        fits(1)
+
+
 def test_tournament_race_settings(client, browser_page):
     page, base = browser_page
     page.goto(base)

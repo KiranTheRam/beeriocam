@@ -2832,16 +2832,26 @@ def _dashboard_payload(conn, trow):
         canon = {p.lower(): p for p in block.get('players', [])}
         res = rd['results'] if isinstance(rd['results'], dict) else {}
         dqs = {d.strip().lower() for d in (res.get('dqs') or [])}
+        timed = {t['name'].strip().lower(): t for t in rd['lap_display']}
         places = []
         for place, name in rd['ordered_places']:
             if not name or not name.strip():
                 continue
             name = canon.get(name.strip().lower(), name.strip())
             dq = name.lower() in dqs
+            laps = timed.get(name.lower())
+            raw = rd['lap_times'][laps['name']] if laps else []
             places.append({'place': place, 'player': name, 'dq': dq,
                            'color': colors.get(name, ''),
                            'points': 0 if dq else
-                           POINTS.get(_place_sort_key(place), 0)})
+                           POINTS.get(_place_sort_key(place), 0),
+                           # Lap times as the session page shows them,
+                           # the race's best lap flagged.
+                           'laps': [{'time': t, 'best': best}
+                                    for t, best in laps['laps']] if laps else [],
+                           'fastest': min(range(len(raw)), key=raw.__getitem__)
+                           if laps else None,
+                           'total': laps['total'] if laps else None})
         title = ('GRAND FINAL' if overview['final'] and
                  row['session_id'] == overview['final']['session_id']
                  else f"GROUP {block.get('label', '')}".strip())

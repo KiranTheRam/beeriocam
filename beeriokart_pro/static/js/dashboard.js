@@ -71,10 +71,35 @@ function banner(race, block) {
   const winner = raceWinner(race);
   const label = race.session_id === block.session_id ? '' : race.heat + ' · ';
   const art = race.has_art ? `<img alt="" src="${esc(race.image_url)}">` : '';
-  return `<div class="finish">
+  const laps = lapTable(race);
+  return `<div class="finish${laps ? ' timed' : ''}">
     ${art}<span class="finish-copy"><span class="eyebrow">${esc(label)}Race ${race.race_num} · ${winner ? 'Winner' : 'Result'}</span>
     <strong>${winner ? esc(winner.player) : 'No winner'}</strong>
-    <span class="course">${esc(race.track)}</span></span></div>`;
+    <span class="course">${esc(race.track)}</span></span>${laps}</div>`;
+}
+
+// Every driver's laps and total for the race on the banner, in finishing
+// order. A hand-entered race has no times and keeps the plain banner.
+// Courses with more than three laps show each driver's best lap instead.
+function lapTable(race) {
+  const count = Math.max(0, ...race.places.map(p => p.laps.length));
+  if (!count) return '';
+  const each = count <= 3;
+  const heads = each ? Array.from({length: count}, (_, i) => 'Lap ' + (i + 1)) : ['Best lap'];
+  // The column headings already say these are times.
+  const secs = time => esc(time.replace(/s$/, ''));
+  const cell = lap => lap ? `<td class="${lap.best ? 'best' : ''}">${secs(lap.time)}</td>` : '<td>–</td>';
+  return `<table class="laps" aria-label="Lap times">
+    <thead><tr><th scope="col">Finish</th>${heads.map(h => `<th scope="col">${h}</th>`).join('')}
+      <th scope="col">Total</th></tr></thead>
+    <tbody>${race.places.map(p => {
+      const place = parseInt(p.place, 10);
+      const laps = each ? Array.from({length: count}, (_, i) => p.laps[i])
+        : [p.laps[p.fastest]];
+      return `<tr class="${p.dq ? 'dq' : ''}"><th scope="row"><span class="pos">${place || esc(p.place)}</span> <span class="who">${esc(p.player)}</span></th>
+        ${laps.map(cell).join('')}<td class="total">${p.total ? secs(p.total) : '–'}</td></tr>`;
+    }).join('')}</tbody>
+  </table>`;
 }
 
 // Rank, tiebreaks and wildcard selection come from the tournament planner.
