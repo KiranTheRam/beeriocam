@@ -38,6 +38,41 @@ lists estimated leaders for items used, red shells thrown and red shell
 hits taken across confirmed races with completed reviews. Ties share
 the lead. Open **Items** on an individual race to inspect its events.
 
+### Awards and crowning
+
+Select **Crown Champion** and confirm the choice or settle a tie. The
+tournament page and dashboard play the same awards show, then reveal the
+champion automatically. A short intro leads into 4.2 seconds per award.
+The host can **Skip to champion**. Refreshing rejoins the show in progress.
+The server keeps the chosen champion even if the host closes the page.
+If someone changes a confirmed Grand Final result during the preshow,
+the show stops. Check the standings and start crowning again. After
+the reveal, use **Undo Crown** to change the champion.
+
+The show uses confirmed heats and finals available when it starts. For
+the fullest show, wait for the item reviews to finish first. Later results
+update the awards widget under the podium without replaying the show.
+It rotates on a TV and lists every award on a phone. Tied players share
+an award. Categories without a qualifying result are omitted.
+
+- **Most Wins** counts first-place finishes. If nobody wins against the
+  computer, **Road Warrior** counts completed races instead.
+- **Unfinished Business** counts races with drink deductions per player,
+  regardless of the number of points deducted.
+- **Downward Spiral** compares each racer's first and last full sets of
+  laps on the same course with the same lap count. Biggest percentage
+  increase in average lap time wins.
+- With item review, **Public Enemy #1** counts hits taken from any item.
+  **Red Shell Dealer**, **Shell Magnet**, and **Blue Shell Victim** count
+  red shells thrown, red shell hits taken, and blue shell hits taken.
+  **Banana Bandit**, **Speed Junkie**, **Golden Child**, and **Frequent
+  Flyer** count banana drops, mushrooms used, stars activated, and Lakitu
+  rescues.
+- **Comeback Kid** measures the biggest gain from a sampled position to
+  the official finish in a single race. **Front Runner** totals time
+  between consecutive first-place readings no more than four seconds apart.
+  All awards based on footage are estimates and never change scores.
+
 ## Sign-in (Cloudflare Access SSO)
 
 There are no passwords. The app sits behind a Cloudflare Access (Zero
@@ -98,6 +133,8 @@ beer. Enter the amount to take off each player's score. Clear it to undo
 the deduction. You can also enter deductions when adding or reviewing a
 race. A deduction can take a score below zero and leaves the finish and
 win count intact. Existing penalty notes carry no point value.
+If another host saved a deduction while you were editing, reopen the
+race to see the latest amounts before saving your changes.
 
 After crowning the champion, the tournament dashboard shows the fastest
 and slowest timed laps on each track and totals unfinished beers and

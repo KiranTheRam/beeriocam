@@ -434,5 +434,25 @@ def test_timing_on_reports_expected_laps_even_when_clock_missed_the_race():
             assert results.get('expected_laps') == (5 if enabled else None)
 
 
+def test_partial_finish_without_results_panel_still_goes_to_review():
+    from test_follow import FakeLapReader, make_flow as flow_with_reader
+    app = FakeApp()
+    laps = FakeLapReader()
+    laps.final_lap = 3
+    flow, _ = flow_with_reader(NIGHT, app, laps)
+    with patch.object(app, 'post_capture', wraps=app.post_capture) as post:
+        flow._post_from_laps(FRAME)
+        assert not post.called
+        for event in [('race_start', 0, 0), ('lap', 1, 20), ('lap', 2, 25),
+                      ('lap', 1, 40), ('finish', 1, 60), ('race_end', 0, 70)]:
+            flow.lap_session.feed(*event)
+        flow._post_from_laps(FRAME)
+        post.assert_called_once()
+        assert post.call_args.args[1]['places'] == {}  # no invented ranking
+        assert post.call_args.kwargs['needs_review']
+        assert post.call_args.kwargs['total_times'] == {'Ann': 60}
+        assert post.call_args.kwargs['lap_times']['Ben'] == [25]
+
+
 if __name__ == "__main__":
     sys.exit(main())

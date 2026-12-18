@@ -1139,6 +1139,7 @@ function confirmDeleteTournament(tournamentId, tournamentName, kind = 'tournamen
 // ── Race Modal ────────────────────────────────────────────────
 function resetRaceFields({deductions = {}, timing, drinksOnly = false} = {}) {
   STATE.drinksOnly = drinksOnly;
+  STATE.previousDeductions = deductions;
   STATE.deductions = new Map(Object.entries(deductions).map(([name, amount]) =>
     [name.trim().toLowerCase(), amount]));
   const modal = document.getElementById('raceModal');
@@ -1267,7 +1268,7 @@ function renderRaceOrder() {
       `<span>${ordinalLabel(e.pos).replace(/^\d+/, '')}</span></label>` +
       `<span class="order-name">${pdotHTML(e.name)}${esc(e.name)}</span>` +
       `<button type="button" class="order-dq" data-act="dq" aria-pressed="${e.dq}" ` +
-      `title="Disqualified: scores zero for this race">DQ</button>` +
+      `title="Disqualified: zero points before drink deductions">DQ</button>` +
       `<button type="button" class="order-x" data-act="remove" title="Take out of the order">✕</button></div>`;
   }).join('') || '<div class="order-empty">Nobody placed yet.</div>';
 
@@ -1442,7 +1443,10 @@ async function saveRace() {
     const resp = await fetch(url, {
       method:  fixingId ? 'PATCH' : 'POST',
       headers: {'Content-Type': 'application/json'},
-      body:    JSON.stringify(STATE.drinksOnly ? {drink_deductions} : {
+      body:    JSON.stringify(STATE.drinksOnly ? {
+        drink_deductions, previous_deductions: STATE.previousDeductions,
+      } : {
+        previous_deductions: fixingId ? STATE.previousDeductions : undefined,
         track_name: STATE.selectedTrack.name,
         track_slug: STATE.selectedTrack.slug,
         times_na:   timesNA.checked,

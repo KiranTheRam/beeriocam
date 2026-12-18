@@ -87,3 +87,32 @@ def test_opt_in_and_acknowledgement_freeze_the_recording():
     flow.item_reviewer.submit.assert_called_once_with(
         52, flow.last_race['capture_id'], (clip, 2, 2))
     assert not flow._item_jobs
+
+
+def test_positions_and_rescues_use_the_existing_frame_batch(monkeypatch):
+    batch = [(i / 2, {}) for i in range(9)]
+    monkeypatch.setattr(item_review, 'batches', lambda *_: [batch])
+    api, calls = fake_api({
+        'readable': True,
+        'positions': [{'sample': 1, 'ranks': [2, 4, 1]},
+                      {'sample': 2, 'ranks': [3, 2, 1]},
+                      {'sample': 5, 'ranks': [1, 1, 5]},
+                      {'sample': 9, 'ranks': [0, 4, 26]}],
+        'events': [{'sample': 4, 'action': 'rescued', 'player': 1, 'item': 'Lakitu'}]})
+    events, positions = item_review.read_events(ClaudeHelper(client=api), 'clip', 0, 3)
+    assert len(calls.calls) == 1
+    assert events == [{'second': 1.5, 'seat': 1, 'action': 'rescued', 'item': 'lakitu'}]
+    assert positions == [{'second': 0, 'ranks': [2, 4, 1]},
+                         {'second': 2, 'ranks': [0, 0, 5]},
+                         {'second': 4, 'ranks': [0, 0, 0]}]
+
+
+def test_an_unreadable_position_breaks_a_lead_interval(monkeypatch):
+    batch = [(i / 2, {}) for i in range(9)]
+    monkeypatch.setattr(item_review, 'batches', lambda *_: [batch])
+    helper = Mock()
+    helper.ask_images.return_value = {
+        'readable': True, 'events': [],
+        'positions': [{'sample': 1, 'ranks': [1, 3]}, {'sample': 9, 'ranks': [1, 4]}]}
+    _, positions = item_review.read_events(helper, 'clip', 0, 2)
+    assert positions[1] == {'second': 2, 'ranks': [0, 0]}

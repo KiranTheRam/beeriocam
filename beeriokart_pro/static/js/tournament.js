@@ -445,6 +445,9 @@ function applyTournamentData(o) {
                       o.status === 'complete' && o.champion);
   _tPrevStatus = o.status;
 
+  if (_tOverview?.ceremony && !o.ceremony && o.status === 'final') {
+    showToast('info', 'Final results changed. Check the standings and start crowning again.');
+  }
   _tOverview = o;
   renderStatusStrip(o);
   renderRunSheet(o);
@@ -453,6 +456,7 @@ function applyTournamentData(o) {
   renderFinal(o);
   renderChampionBanner(o);
 
+  showAwards(o, refreshTournamentData, skipAwards);
   if (wasCrowned) celebrateChampion(o);
 }
 
@@ -466,7 +470,7 @@ function _tStateKey(state) {
     sessions[sid] = { p: norm(s.pending), c: norm(s.confirmed), scores: s.scores,
                       sw: s.switch, o: s.order, w: !!s.watcher };
   });
-  return JSON.stringify({ status: state.status, setup: state.setup, sessions });
+  return JSON.stringify({ status: state.status, showing: state.showing, setup: state.setup, sessions });
 }
 
 async function refreshTournamentData() {
@@ -636,21 +640,29 @@ async function submitComplete() {
       return;
     }
     champion = match;
-  } else if (!confirm(`Crown ${leader} as tournament champion?`)) {
+  } else if (!confirm(`Play the awards, then crown ${leader} as tournament champion?`)) {
     return;
   }
+  return completeFinal(o.id, {champion, preshow: true, standings: st});
+}
+
+function skipAwards(started) {
+  return completeFinal(_tOverview.id, {skip: started});
+}
+
+async function completeFinal(id, options) {
   try {
-    const resp = await fetch(`/tournaments/${o.id}/complete`, {
+    const resp = await fetch(`/tournaments/${id}/complete`, {
       method:  'POST',
       headers: { 'Content-Type': 'application/json' },
-      body:    JSON.stringify(champion ? { champion } : {}),
+      body:    JSON.stringify(options),
     });
     const data = await resp.json();
     if (data.success) {
-      showToast('success', `👑 ${data.champion} is the champion!`);
       await refreshTournamentData();
     } else {
       showToast('error', data.error || 'Could not crown a champion');
+      if (resp.status === 409) await refreshTournamentData();
     }
   } catch (err) {
     console.error(err);

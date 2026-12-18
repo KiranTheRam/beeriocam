@@ -556,3 +556,22 @@ aside .standing small { font-size: 1.15rem; }
   #itemLeaders div { font-size: 1.35rem; }
   #itemLeaders strong { margin-left: auto; }
 }
+
+.podium-panel { flex: 1; display: flex; min-height: 0; }
+.award-row {
+  display: grid; grid-template-columns: auto auto minmax(0,1fr);
+  align-items: center; gap: 1rem; padding: .8rem 1.35rem;
+  background: linear-gradient(108deg, #372b5d, #232741);
+  border-top: 1px solid #685394; color: #cdc9ed; font-size: 1.12rem;
+}
+.award-row > span { font-size: 2.7rem; }
+.award-row h3 { color: white; font-weight: 1000; font-size: 1.45rem; }
+.award-row div:last-child { text-align: right; }
+.award-row strong { display: block; color: var(--yellow); font-size: 1.65rem; font-weight: 1000; }
+@media (min-width: 761px) {
+  .podium-panel { container-type: size; }
+  .award-row strong { white-space: nowrap; overflow: hidden; }
+}
+@media (max-width: 760px) {
+  .award-row { grid-template-columns: auto minmax(0,1.3fr) minmax(0,1fr); overflow-wrap: anywhere; }
+}
