@@ -395,7 +395,8 @@ def init_db():
                              'play_order = 1 WHERE id = ?', (r['id'],))
 
     pending = conn.execute(
-        "SELECT id, ceremony FROM tournaments WHERE status = 'final' AND ceremony != ''"
+        "SELECT id, ceremony FROM tournaments "
+        "WHERE status IN ('final', 'complete') AND ceremony != ''"
     ).fetchall()
     conn.commit()
     conn.close()
@@ -2162,7 +2163,7 @@ def tournament_state(tournament_id):
     full overview when any of this changes."""
     conn = get_db(snapshot=True)
     trow = conn.execute(
-        "SELECT status, ceremony != '' AS showing, switches, capture_switches, races_per_heat, final_races "
+        "SELECT status, ceremony, switches, capture_switches, races_per_heat, final_races "
         "FROM tournaments WHERE id = ? AND kind = 'tournament'",
         (tournament_id,)).fetchone()
     if not trow:
@@ -2186,7 +2187,8 @@ def tournament_state(tournament_id):
         }
     conn.close()
     return jsonify({'status': trow['status'], 'sessions': sessions,
-                    'showing': bool(trow['showing']),
+                    # Changes on every step or pause, so other screens follow.
+                    'showing': _show_version(trow['ceremony']),
                     'setup': [trow['switches'], trow['capture_switches'],
                               trow['races_per_heat'], trow['final_races']]})
 
@@ -2292,12 +2294,56 @@ def _ceremony_awards(races, players):
     return tournament_awards(inputs(), players)
 
 
+def _now_ms():
+    return int(time.time() * 1000)
+
+
+def _show_length(show):
+    return show['intro'] + len(show['awards']) * show['duration']
+
+
+def _show_position(show, now=None):
+    """Milliseconds into the show. The host can step and pause, so the
+    position is kept as `at` measured at server time `anchor` (a show
+    saved before stepping existed simply started at 0)."""
+    now = _now_ms() if now is None else now
+    at = show.get('at', 0)
+    if not show.get('paused'):
+        at += now - show.get('anchor', show['started'])
+    return max(0, min(at, _show_length(show)))
+
+
 def _public_ceremony(raw):
     if raw:
         show = json.loads(raw)
         return {'awards': show['awards'], 'started': show['started'],
-                'elapsed': max(0, int(time.time() * 1000) - show['started']),
+                'elapsed': _show_position(show),
+                'paused': bool(show.get('paused')),
+                'replay': bool(show.get('replay')),
                 'intro': show['intro'], 'duration': show['duration']}
+
+
+def _new_show(conn, tournament_id, champion, replay=False):
+    """A fresh awards show from every confirmed race of the tournament."""
+    rows = conn.execute(
+        'SELECT r.* FROM races r JOIN sessions s ON r.session_id = s.id '
+        "WHERE s.tournament_id = ? AND r.status = 'confirmed'", (tournament_id,))
+    roster = [p for child in _tournament_children(conn, tournament_id)
+              for p in json.loads(child['players'])]
+    awards = _ceremony_awards(rows, roster)
+    started = _now_ms()
+    show = dict(awards=awards, champion=champion, started=started,
+                intro=AWARD_INTRO_MS, duration=AWARD_CARD_MS,
+                anchor=started, at=0, paused=False, replay=replay)
+    show['ends'] = started + _show_length(show)
+    return show
+
+
+def _show_version(raw):
+    if not raw:
+        return ''
+    show = json.loads(raw)
+    return f"{show['started']}:{show.get('anchor', 0)}:{show.get('paused', False)}"
 
 
 def _cancel_final_crown(conn, session_id):
@@ -2310,11 +2356,18 @@ def _cancel_final_crown(conn, session_id):
 
 
 def _finish_ceremony(conn, tournament_id, raw):
-    """The exact snapshot guards against skip, undo, and a later re-crown."""
-    changed = conn.execute(
-        "UPDATE tournaments SET status = 'complete', champion = ?, ceremony = '' "
-        "WHERE id = ? AND status = 'final' AND ceremony = ?",
-        (json.loads(raw)['champion'], tournament_id, raw)).rowcount
+    """The exact snapshot guards against skip, undo, and a later re-crown.
+    A replay only ends the show: the champion was settled long ago."""
+    show = json.loads(raw)
+    if show.get('replay'):
+        changed = conn.execute(
+            "UPDATE tournaments SET ceremony = '' WHERE id = ? AND ceremony = ?",
+            (tournament_id, raw)).rowcount
+    else:
+        changed = conn.execute(
+            "UPDATE tournaments SET status = 'complete', champion = ?, ceremony = '' "
+            "WHERE id = ? AND status = 'final' AND ceremony = ?",
+            (show['champion'], tournament_id, raw)).rowcount
     conn.commit()
     if changed:
         bump_change()
@@ -2330,7 +2383,10 @@ def _schedule_crown(tournament_id, raw):
         finally:
             conn.close()
 
-    remaining = json.loads(raw)['ends'] / 1000 - time.time()
+    ends = json.loads(raw).get('ends')
+    if ends is None:
+        return   # paused: the host's next step schedules it again
+    remaining = ends / 1000 - time.time()
     if remaining <= 0:
         finish()
     else:
@@ -2396,17 +2452,7 @@ def tournament_complete(tournament_id):
         champion = standings[0][0]
 
     if data.get('preshow'):
-        rows = conn.execute(
-            'SELECT r.* FROM races r JOIN sessions s ON r.session_id = s.id '
-            "WHERE s.tournament_id = ? AND r.status = 'confirmed'", (tournament_id,))
-        roster = [p for child in _tournament_children(conn, tournament_id)
-                  for p in json.loads(child['players'])]
-        awards = _ceremony_awards(rows, roster)
-        started = int(time.time() * 1000)
-        show = dict(awards=awards, champion=champion, started=started,
-                    intro=AWARD_INTRO_MS, duration=AWARD_CARD_MS,
-                    ends=started + AWARD_INTRO_MS + len(awards) * AWARD_CARD_MS)
-        raw = json.dumps(show)
+        raw = json.dumps(_new_show(conn, tournament_id, champion))
         conn.execute('UPDATE tournaments SET ceremony = ? WHERE id = ?',
                      (raw, tournament_id))
         conn.commit()
@@ -2420,6 +2466,70 @@ def tournament_complete(tournament_id):
     conn.commit()
     conn.close()
     return jsonify({'success': True, 'champion': champion})
+
+
+@app.route('/tournaments/<int:tournament_id>/awards', methods=['POST'])
+@require_kart
+def tournament_awards_control(tournament_id):
+    """The host steers the awards show: {action: 'prev' | 'next' |
+    'pause' | 'resume' | 'skip', started} while it plays, or
+    {action: 'replay'} to play it again after the crowning. Every screen
+    follows, since they all read the show's position from here."""
+    data = request.get_json(silent=True) or {}
+    action = data.get('action')
+    conn = get_db(write=True)
+    try:
+        trow = conn.execute(
+            "SELECT * FROM tournaments WHERE id = ? AND kind = 'tournament'",
+            (tournament_id,)).fetchone()
+        if not trow:
+            return jsonify({'error': 'Tournament not found'}), 404
+
+        if action == 'replay':
+            if trow['status'] != 'complete' or not trow['champion']:
+                return jsonify({'error': 'Crown a champion first'}), 400
+            if trow['ceremony']:
+                return jsonify({'error': 'The awards are already playing'}), 409
+            raw = json.dumps(_new_show(conn, tournament_id, trow['champion'],
+                                       replay=True))
+            conn.execute('UPDATE tournaments SET ceremony = ? WHERE id = ?',
+                         (raw, tournament_id))
+            conn.commit()
+            _schedule_crown(tournament_id, raw)
+            return jsonify({'success': True})
+
+        if action not in ('prev', 'next', 'pause', 'resume', 'skip'):
+            return jsonify({'error': 'Unknown awards action'}), 400
+        # A click from a screen showing an older show must not steer a new one.
+        if not trow['ceremony'] or json.loads(trow['ceremony'])['started'] != data.get('started'):
+            return jsonify({'error': 'Those awards are no longer playing'}), 409
+        show = json.loads(trow['ceremony'])
+        if action == 'skip':
+            _finish_ceremony(conn, tournament_id, trow['ceremony'])
+            return jsonify({'success': True})
+
+        now = _now_ms()
+        at = _show_position(show, now)
+        intro, duration, count = show['intro'], show['duration'], len(show['awards'])
+        card = -1 if at < intro else min(count - 1, (at - intro) // duration)
+        if action == 'prev':
+            at = 0 if card < 0 else intro + max(card - 1, 0) * duration
+        elif action == 'next':
+            if card + 1 >= count:
+                _finish_ceremony(conn, tournament_id, trow['ceremony'])
+                return jsonify({'success': True})
+            at = intro + (card + 1) * duration
+        show.update(at=at, anchor=now,
+                    paused={'pause': True, 'resume': False}.get(action, show.get('paused', False)))
+        show['ends'] = None if show['paused'] else now + _show_length(show) - at
+        raw = json.dumps(show)
+        conn.execute('UPDATE tournaments SET ceremony = ? WHERE id = ?',
+                     (raw, tournament_id))
+        conn.commit()
+        _schedule_crown(tournament_id, raw)
+        return jsonify({'success': True})
+    finally:
+        conn.close()
 
 
 @app.route('/tournaments/<int:tournament_id>/uncrown', methods=['POST'])

@@ -381,8 +381,10 @@ function renderFinal(o) {
       '<button class="btn btn-yellow btn-nav" onclick="submitComplete()">👑 CROWN CHAMPION</button>' +
       '</span>';
   } else if (o.status === 'complete') {
-    controls =
-      '<button class="btn btn-gray btn-nav" onclick="submitUncrown()">↩ UNDO CROWN</button>';
+    controls = '<span style="display:flex; gap:10px; flex-wrap:wrap;">' +
+      '<button class="btn btn-gray btn-nav" onclick="submitUncrown()">↩ UNDO CROWN</button>' +
+      '<button class="btn btn-yellow btn-nav" onclick="replayAwards()">🏆 REPLAY AWARDS</button>' +
+      '</span>';
   }
   panel.innerHTML =
     '<div class="session-card">' +
@@ -445,6 +447,9 @@ function applyTournamentData(o) {
                       o.status === 'complete' && o.champion);
   _tPrevStatus = o.status;
 
+  // A replay ends on the champion again, the same takeover as the crowning.
+  const replayEnded = _tOverview?.ceremony?.replay && !o.ceremony &&
+                      o.status === 'complete' && o.champion;
   if (_tOverview?.ceremony && !o.ceremony && o.status === 'final') {
     showToast('info', 'Final results changed. Check the standings and start crowning again.');
   }
@@ -456,8 +461,8 @@ function applyTournamentData(o) {
   renderFinal(o);
   renderChampionBanner(o);
 
-  showAwards(o, refreshTournamentData, skipAwards);
-  if (wasCrowned) celebrateChampion(o);
+  showAwards(o, refreshTournamentData, awardsControl);
+  if (wasCrowned || replayEnded) celebrateChampion(o);
 }
 
 function _tStateKey(state) {
@@ -646,8 +651,26 @@ async function submitComplete() {
   return completeFinal(o.id, {champion, preshow: true, standings: st});
 }
 
-function skipAwards(started) {
-  return completeFinal(_tOverview.id, {skip: started});
+// The host's remote for the awards show: back, next, pause, resume, skip.
+// Every other screen follows on its next update.
+async function awardsControl(action, started) {
+  try {
+    const resp = await fetch(`/tournaments/${_tOverview.id}/awards`, {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({ action, started }),
+    });
+    const data = await resp.json();
+    if (!data.success) showToast('error', data.error || 'Could not change the awards');
+  } catch (err) {
+    console.error(err);
+    showToast('error', 'Network error');
+  }
+  await refreshTournamentData();
+}
+
+function replayAwards() {
+  return awardsControl('replay');
 }
 
 async function completeFinal(id, options) {
@@ -823,6 +846,7 @@ window.closeAdvanceModal = closeAdvanceModal;
 window.submitAdvance     = submitAdvance;
 window.submitComplete    = submitComplete;
 window.submitUncrown     = submitUncrown;
+window.replayAwards      = replayAwards;
 window.backToGroups      = backToGroups;
 window.enterBigScreen    = enterBigScreen;
 window.openEditTournamentModal  = openEditTournamentModal;

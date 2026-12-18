@@ -125,6 +125,53 @@ def find_track_image(track_name: str, wiki_file: str | None, game_id: str) -> st
     return None
 
 
+# Mario Kart World item art for the award cards: {slug: wiki file}.
+ITEMS_DIR  = os.path.join(BASE_DIR, 'static', 'img', 'items')
+ITEM_FILES = {
+    'red_shell':        'MKW Red Shell Roulette.png',
+    'triple_red_shell': 'MKW Triple Red Shell Roulette.png',
+    'banana':           'MKW Banana Roulette.png',
+    'mushroom':         'MKW Mushroom Roulette.png',
+    'star':             'MKW Super Star Roulette.png',
+    'spiny_shell':      'MKW Spiny Shell Roulette.png',
+    'bullet_bill':      'MKW Bullet Bill Roulette.png',
+    'coin':             'MKW Coin Roulette.png',
+    'item_box':         'MKW Item Box.png',
+    'lakitu':           'Lakitu (MKWorld mugshot).png',
+}
+
+
+def item_url(filename: str, width: int = 256) -> str | None:
+    """A wiki-scaled copy of an item image, so big originals stay small."""
+    try:
+        resp = requests.get(WIKI_API, params={
+            'action': 'query', 'titles': f'File:{filename}',
+            'prop': 'imageinfo', 'iiprop': 'url', 'iiurlwidth': width,
+            'format': 'json',
+        }, headers=HEADERS, timeout=10)
+        resp.raise_for_status()
+        for page in resp.json().get('query', {}).get('pages', {}).values():
+            info = page.get('imageinfo') or []
+            if info:
+                return info[0].get('thumburl') or info[0].get('url')
+    except Exception:
+        pass
+    return None
+
+
+def fetch_items():
+    os.makedirs(ITEMS_DIR, exist_ok=True)
+    print("\n── Item art ──")
+    for slug, filename in ITEM_FILES.items():
+        dest = os.path.join(ITEMS_DIR, f'{slug}.png')
+        if os.path.exists(dest):
+            continue
+        url = item_url(filename)
+        ok = bool(url) and download_image(url, dest)
+        print(f"  {'✓' if ok else '✗'} {slug}")
+        time.sleep(0.2)
+
+
 def download_image(url: str, dest: str) -> bool:
     """Download a URL to dest. Returns True on success."""
     try:
@@ -142,6 +189,7 @@ def download_image(url: str, dest: str) -> bool:
 
 def main():
     os.makedirs(IMAGES_DIR, exist_ok=True)
+    fetch_items()
 
     with open(TRACKS_JSON, 'r', encoding='utf-8') as f:
         games = json.load(f)

@@ -39,6 +39,8 @@ body:has(.awards-stage[open]) { overflow: hidden; }
   background: repeating-conic-gradient(#ffe48d 0 25%, transparent 0 50%) 0 0 / .28em .28em;
   mask-image: linear-gradient(90deg, transparent, #000);
 }
+.award-medal img { width: 76%; height: 76%; object-fit: contain;
+  filter: drop-shadow(0 .04em .05em #0008); }
 .award-medal::after { right: auto; left: 121%; transform: scaleX(-1) skewX(19deg); }
 .awards-stage article h2 {
   font: 1000 italic min(7vmin, 8.3vw)/1.05 var(--body-font);
@@ -60,6 +62,11 @@ body:has(.awards-stage[open]) { overflow: hidden; }
 .awards-stage button {
   background: #ffffff0d; border: 1px solid #ffffff45; color: white;
   padding: .55em 1em; border-radius: .6em; font: 900 1.15em var(--body-font); cursor: pointer;
+}
+.award-remote { display: flex; gap: .6em; flex-wrap: wrap; }
+.awards-stage .award-remote button[data-act="pause"] { min-width: 6.5em; }
+.awards-stage.paused .award-progress .playing::after {
+  animation: none; transform: scaleX(var(--done, 0));
 }
 .award-progress { flex-basis: 100%; display: flex; gap: .5vw; }
 .award-progress i {

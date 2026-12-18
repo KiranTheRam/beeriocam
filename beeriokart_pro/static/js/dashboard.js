@@ -335,7 +335,8 @@ function renderAwards(awards, index = 0) {
   const shown = phone.matches ? awards : awards.slice(index, index + 1);
   widget.innerHTML = shown.map(a => `
     <div class="award-row">
-      <span aria-hidden="true">${a.icon}</span>
+      <span aria-hidden="true">${a.image
+        ? `<img class="award-item" src="${esc(a.image)}" alt="">` : a.icon}</span>
       <div><h3>${esc(a.title)}</h3>
         <span>${a.estimate ? 'Est. · ' : ''}${esc(a.detail)}</span></div>
       <div><span class="eyebrow">Awards${phone.matches ? '' : ` · ${index + 1}/${awards.length}`}</span>
@@ -531,6 +532,11 @@ function apply(data) {
   renderMain(o, previous);
   renderFoot(o);
   fitLabels();
+  // A replayed awards show ends on the champion again.
+  const podium = document.querySelector('.podium');
+  if (previous?.ceremony?.replay && !o.ceremony && podium && !reduceMotion.matches) {
+    confetti(podium, 100);
+  }
   tournament = o;
 }
 

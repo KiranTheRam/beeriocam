@@ -484,7 +484,8 @@ def test_awards_on_host_and_dashboard_before_champion(client, browser_page, monk
     assert 'Unfinished Business' in host.locator('.awards-stage h2').text_content()
     assert screen.locator('.podium, #awardWidget, .awards-stage button').count() == 0
     host.set_viewport_size({'width': 375, 'height': 812})
-    assert host.locator('.awards-stage button').is_visible()
+    remote = host.locator('.award-remote button')
+    assert remote.count() == 4 and all(b.is_visible() for b in remote.all())
     assert host.evaluate("document.querySelector('.awards-stage').scrollWidth <= innerWidth")
     screen.reload()
     screen.wait_for_selector('.awards-stage strong:has-text("Dylan")')
@@ -494,4 +495,52 @@ def test_awards_on_host_and_dashboard_before_champion(client, browser_page, monk
     host.wait_for_selector('#recordTakeover .rt-kicker:has-text("YOUR CHAMPION")', timeout=5000)
     assert screen.locator('#awardWidget strong').inner_text() == 'Dylan'
     assert screen.locator('.awards-stage').count() == 0
+    screen.close()
+
+
+def test_host_steps_back_and_replays_awards_on_every_screen(client, browser_page, monkeypatch):
+    host, base = browser_page
+    tid = make_tournament(client, name='Replay Cup', races=2,
+                          groups=[['Alex', 'Maya', 'Dylan', 'Ishaan']]).get_json()['id']
+    sid = tdata(client, tid)['final']['session_id']
+    add_race(client, sid, ['Alex', 'Maya', 'Dylan', 'Ishaan'])
+    rid = client.get(f'/sessions/{sid}/data').get_json()['races'][0]['id']
+    client.patch(f'/sessions/{sid}/races/{rid}', json={'drink_deductions': {'Dylan': 4}})
+    monkeypatch.setattr(beerio, 'AWARD_INTRO_MS', 300)
+    monkeypatch.setattr(beerio, 'AWARD_CARD_MS', 60000)   # only the host moves it
+    url = f'{base}/tournaments/{tid}'
+    screen = host.context.new_page()
+    screen.set_viewport_size({'width': 1280, 'height': 720})
+    screen.goto(url + '/dashboard')
+    screen.wait_for_selector('.finish')
+    host.goto(url)
+    host.on('dialog', lambda prompt: prompt.accept())
+    host.locator('#finalPanel button:has-text("CROWN CHAMPION")').click()
+
+    def both_show(title):
+        for page in (host, screen):
+            page.wait_for_selector(f'.awards-stage h2:has-text("{title}")', timeout=4000)
+
+    both_show('Unfinished Business')
+    host.keyboard.press('ArrowRight')
+    both_show('Most Wins')
+    host.locator('.award-remote button:has-text("Back")').click()
+    both_show('Unfinished Business')
+    host.keyboard.press(' ')
+    for page in (host, screen):
+        page.wait_for_selector('.awards-stage footer span:has-text("Paused")', timeout=4000)
+    host.wait_for_selector('.award-remote button:has-text("Resume")')
+    assert screen.locator('.award-remote').count() == 0
+    host.locator('.award-remote button:has-text("Skip to champion")').click()
+    screen.wait_for_selector('.podium h2:has-text("Alex")', timeout=4000)
+    host.wait_for_selector('#recordTakeover .rt-kicker:has-text("YOUR CHAMPION")', timeout=4000)
+
+    host.reload()
+    host.locator('#finalPanel button:has-text("REPLAY AWARDS")').click()
+    both_show('Unfinished Business')
+    host.locator('.award-remote button:has-text("End replay")').click()
+    for page in (host, screen):
+        page.wait_for_selector('.awards-stage', state='detached', timeout=4000)
+    host.wait_for_selector('#recordTakeover .rt-kicker:has-text("YOUR CHAMPION")', timeout=4000)
+    assert tdata(client, tid)['champion'] == 'Alex'
     screen.close()
