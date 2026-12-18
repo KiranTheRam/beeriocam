@@ -669,6 +669,11 @@ class CaptureFlow:
                          "review and it will be recognised from "
                          "then on.")
 
+        # An empty time sheet can mean the clock missed the whole race
+        # or timing was disabled. Tell the app which, even on an outbox retry.
+        if self.lap_session is not None:
+            results["expected_laps"] = getattr(self.lap_reader, "final_lap", 0)
+
         # Freeze the source alongside the session in the durable outbox.
         # The follower may have changed heats by the time a retry lands.
         source = {}

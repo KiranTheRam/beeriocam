@@ -142,3 +142,35 @@ def test_viewer_is_not_asked_to_do_the_hosts_job(client, browser_page):
     assert page.inner_text('.rs-line').strip()
     # No links into a session page a viewer cannot open.
     assert page.locator('a.pending-chip:visible, a.rs-open:visible').count() == 0
+
+
+def test_review_missing_times_and_fix_drink_penalty_on_phone(client, browser_page):
+    page, base = browser_page
+    sid = make_session(client, players=('Ann', 'Ben'))
+    rid = capture(client, sid, {'1st': 'Ann', '2nd': 'Ben'}, {'Ann': [30.5]})
+    page.set_viewport_size(PHONE)
+    page.goto(f'{base}/sessions/{sid}')
+    page.click('button[onclick^="reviewPendingRace"]')
+    page.fill('#trackSearch', 'Crown City')
+    page.locator('.track-option:visible').first.click()
+    page.check('#timesNA')
+    ann = page.get_by_label('Points to deduct from Ann')
+    ann.fill('6')
+    page.click('#saveRaceBtn')
+    row = page.locator(f'#racesList [data-race-id="{rid}"]')
+    row.wait_for()
+    assert 'N/A' in row.inner_text() and 'Ann −6 pts' in row.inner_text()
+    page.reload()
+    row.locator('.race-drinks button').click()
+    assert page.locator('#trackSearch').is_hidden()
+    assert ann.input_value() == '6'
+    ann.fill('24')
+    page.click('#saveRaceBtn')
+    row.get_by_text('Ann −24 pts', exact=False).wait_for()
+    assert 'N/A' in row.inner_text() and '30.5s' in row.inner_text()
+    assert page.locator('.pending-race-row').count() == 0
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    row.locator('.race-drinks button').click()
+    ann.fill('')
+    page.click('#saveRaceBtn')
+    row.locator('.race-drinks span').wait_for(state='detached')

@@ -3,6 +3,9 @@ import os
 import json
 import csv
 import io
+import math
+import re
+import hashlib
 import hmac
 import secrets
 import sqlite3
@@ -765,6 +768,47 @@ def admin_user_delete(user_id):
 
 
 # ── Standings / Stats logic ───────────────────────────────────
+def _validate_deductions(results):
+    """Drink deductions are whole points per finisher. Old penalty notes
+    are free text and never change the score."""
+    if not isinstance(results, dict) or not isinstance(results.get('places'), dict):
+        return 'A finishing order is required'
+    amounts = results.get('drink_deductions', {})
+    if not isinstance(amounts, dict):
+        return 'Enter drink deductions by player'
+    if not amounts:
+        return
+    finishers = [n.strip().lower() for n in results['places'].values()
+                 if isinstance(n, str) and n.strip()]
+    clean = {}
+    for name, amount in amounts.items():
+        key = name.strip().lower()
+        if finishers.count(key) != 1 or key in clean:
+            return 'Choose a player in this race for each deduction'
+        if type(amount) is not int or not 0 <= amount <= 2**53 - 1:
+            return 'Enter whole points of zero or more to deduct'
+        clean[key] = amount
+    results['drink_deductions'] = {
+        name.strip(): clean[name.strip().lower()]
+        for name in results['places'].values()
+        if isinstance(name, str) and clean.get(name.strip().lower())}
+
+
+def _deductions(results):
+    return {name.strip().lower(): amount
+            for name, amount in results.get('drink_deductions', {}).items()}
+
+
+def _race_points(position, dq, deduction):
+    return (0 if dq else POINTS.get(position, 0)) - deduction
+
+
+def _penalty_lines(results):
+    return [f"{name} −{amount} pts · unfinished beer"
+            for name, amount in results.get('drink_deductions', {}).items()] + [
+        f"{name}: {note}" for name, note in results.get('penalties', {}).items()]
+
+
 def calculate_standings(races, canonical_players=None):
     """Return list of (player, stats_dict) sorted by points desc.
 
@@ -789,7 +833,8 @@ def calculate_standings(races, canonical_players=None):
         pens    = results.get('penalties', {})
 
         dqs_lower = {d.lower() for d in dqs}
-        pen_lower = {k.lower() for k in pens.keys()}
+        deductions = _deductions(results)
+        pen_lower = {k.strip().lower() for k in pens} | deductions.keys()
 
         for place_str, player in places.items():
             if not player or not player.strip():
@@ -803,18 +848,15 @@ def calculate_standings(races, canonical_players=None):
                 }
             players[pk]['races'] += 1
 
-            if pk in dqs_lower:
+            place_num = _place_num(place_str)
+            dq = pk in dqs_lower
+            players[pk]['points'] += _race_points(place_num, dq, deductions.get(pk, 0))
+            if dq:
                 players[pk]['dqs'] += 1
-            else:
-                try:
-                    place_num = int(''.join(c for c in place_str if c.isdigit()))
-                    pts = POINTS.get(place_num, 0)
-                    players[pk]['points'] += pts
-                    if place_num == 1:
-                        players[pk]['wins'] += 1
-                    players[pk]['positions'].append(place_num)
-                except (ValueError, TypeError):
-                    pass
+            elif place_num:
+                if place_num == 1:
+                    players[pk]['wins'] += 1
+                players[pk]['positions'].append(place_num)
 
             if pk in pen_lower:
                 players[pk]['penalties'] += 1
@@ -1434,6 +1476,15 @@ def _fastest_lap(races_display):
     return {'player': best[1], 'track': best[2], 'time': _fmt_secs(best[0])}
 
 
+def _score_version(rows):
+    """An in-place penalty edit changes neither race ID nor status.
+    Include results in the poll key without sending every race to viewers."""
+    digest = hashlib.blake2s(digest_size=12)
+    for row in sorted(rows, key=lambda r: r['id']):
+        digest.update(row['results'].encode())
+    return digest.hexdigest()
+
+
 @app.route('/sessions/<int:session_id>/state')
 @require_kart
 def session_state(session_id):
@@ -1442,11 +1493,12 @@ def session_state(session_id):
     changes."""
     conn = get_db()
     rows = conn.execute(
-        'SELECT id, status FROM races WHERE session_id = ? ORDER BY id',
+        'SELECT id, status, results FROM races WHERE session_id = ? ORDER BY id',
         (session_id,)
     ).fetchall()
     conn.close()
     return jsonify({
+        'scores':    _score_version(rows),
         'pending':   [r['id'] for r in rows if r['status'] == 'proposed'],
         'confirmed': [r['id'] for r in rows if r['status'] == 'confirmed'],
         'watcher':   watcher_online(session_id),
@@ -1489,6 +1541,7 @@ def session_data(session_id):
                      for i, name in enumerate(players_list[:4])}
 
     return jsonify({
+        'scores':        _score_version([*races_raw, *pending_raw]),
         'races':         races_display,
         'pending':       pending_display,
         'standings':     _standings_json(standings),
@@ -1512,6 +1565,10 @@ def add_race(session_id):
     if not track_name:
         return jsonify({'error': 'Track name is required'}), 400
 
+    error = _validate_deductions(results)
+    if error:
+        return jsonify({'error': error}), 400
+    results.pop('timing', None)  # Only the watcher supplies timing metadata.
     conn     = get_db(write=True)
     next_num = _next_race_number(conn, session_id)
 
@@ -1567,7 +1624,7 @@ def update_race(session_id, race_id):
     track_slug = (data.get('track_slug') or '').strip()
     results    = data.get('results')
 
-    conn = get_db()
+    conn = get_db(write=True)
     race = conn.execute(
         'SELECT * FROM races WHERE id = ? AND session_id = ?',
         (race_id, session_id)).fetchone()
@@ -1578,12 +1635,26 @@ def update_race(session_id, race_id):
         conn.close()
         return jsonify({'error': 'This race is waiting for review. '
                                  'Confirm it instead'}), 400
+    original = json.loads(race['results'])
+    if 'drink_deductions' in data:
+        # The shortcut edits only the deductions. Never reopen the race
+        # or overwrite a corrected track/order with an older copy.
+        track_name, track_slug = race['track_name'], race['track_slug']
+        results = {**original, 'drink_deductions': data['drink_deductions']}
     if not track_name:
         conn.close()
         return jsonify({'error': 'Track name is required'}), 400
     if not isinstance(results, dict) or not results.get('places'):
         conn.close()
         return jsonify({'error': 'A finishing order is required'}), 400
+
+    results.pop('timing', None)
+    if original.get('timing'):
+        results['timing'] = original['timing']
+    error = _validate_deductions(results)
+    if error:
+        conn.close()
+        return jsonify({'error': error}), 400
 
     conn.execute(
         'UPDATE races SET track_name = ?, track_slug = ?, results = ? '
@@ -1942,6 +2013,11 @@ def _rename_in_races(conn, session_id, rn):
         res['dqs']       = [rn(x) for x in (res.get('dqs') or [])]
         res['penalties'] = {rn(k): v for k, v
                             in (res.get('penalties') or {}).items()}
+        if res.get('timing'):
+            holes = res['timing']['holes']
+            res['timing']['holes'] = {rn(k): v for k, v in holes.items()}
+        if 'drink_deductions' in res:
+            res['drink_deductions'] = {rn(k): v for k, v in res['drink_deductions'].items()}
         updates = {'results': json.dumps(res)}
         for col in ('lap_times', 'total_times'):
             raw = race[col]
@@ -2055,9 +2131,10 @@ def tournament_state(tournament_id):
             'WHERE tournament_id = ?', (tournament_id,)).fetchall():
         sid  = child['id']
         rows = conn.execute(
-            'SELECT id, status FROM races WHERE session_id = ? ORDER BY id',
+            'SELECT id, status, results FROM races WHERE session_id = ? ORDER BY id',
             (sid,)).fetchall()
         sessions[sid] = {
+            'scores':    _score_version(rows),
             'pending':   [r['id'] for r in rows if r['status'] == 'proposed'],
             'confirmed': [r['id'] for r in rows if r['status'] == 'confirmed'],
             'watcher':   watcher_online(sid),
@@ -2532,16 +2609,18 @@ def night_state(night_id):
             (night_id,)).fetchall():
         sessions[row['id']] = {'pending': [], 'confirmed': [],
                                'watcher': watcher_online(row['id'])}
-    for race in conn.execute(
-            'SELECT r.id, r.status, r.session_id FROM races r '
+    rows = conn.execute(
+            'SELECT r.id, r.status, r.session_id, r.results FROM races r '
             'JOIN sessions s ON s.id = r.session_id '
             'WHERE s.tournament_id = ? ORDER BY r.id',
-            (night_id,)).fetchall():
+            (night_id,)).fetchall()
+    for race in rows:
         key = 'pending' if race['status'] == 'proposed' else 'confirmed'
         sessions[race['session_id']][key].append(race['id'])
     conn.close()
     return jsonify({
         'status': trow['status'],
+        'scores': _score_version(rows),
         'setup': [trow['name'], trow['switches'], trow['capture_switches'],
                   trow['races_per_heat'], trow['ranking'], trow['roster']],
         'sessions': sessions,
@@ -2804,6 +2883,39 @@ def _dashboard_watchers(overview):
     return watchers
 
 
+def _dashboard_recap(displays, blocks):
+    """Compare measured splits across all heats and the final. Use raw
+    seconds for ties and format only the winning/slowest times."""
+    tracks, drinks = {}, {}
+    for sid, races in displays.items():
+        canonical = {p.lower(): p for p in blocks[sid]['players']}
+        for race in races:
+            track = race['track_name'].strip()
+            if not _unknown_track(track):
+                for player, laps in race['lap_times'].items():
+                    name = canonical.get(player.strip().lower(), player.strip())
+                    for lap in laps:
+                        if type(lap) in (int, float) and 0 < lap < math.inf:
+                            tracks.setdefault(track, []).append((lap, name))
+            for key, amount in _deductions(race['results']).items():
+                row = drinks.setdefault(key, {'player': canonical.get(key, key),
+                                              'count': 0, 'points': 0})
+                row['count'] += 1
+                row['points'] += amount
+
+    def record(times, pick):
+        value = pick(t for t, _ in times)
+        return {'time': _fmt_secs(value),
+                'players': sorted({p for t, p in times if t == value}, key=str.lower)}
+
+    return {
+        'tracks': [{'track': name, 'fastest': record(times, min),
+                    'slowest': record(times, max)} for name, times in tracks.items()],
+        'drinks': sorted(drinks.values(), key=lambda d: (
+            -d['count'], -d['points'], d['player'].lower())),
+    }
+
+
 def _dashboard_payload(conn, trow):
     """Add confirmed results by heat, watcher health and tournament highlights."""
     overview = _tournament_overview(conn, trow)
@@ -2832,6 +2944,7 @@ def _dashboard_payload(conn, trow):
         canon = {p.lower(): p for p in block.get('players', [])}
         res = rd['results'] if isinstance(rd['results'], dict) else {}
         dqs = {d.strip().lower() for d in (res.get('dqs') or [])}
+        deductions = _deductions(res)
         timed = {t['name'].strip().lower(): t for t in rd['lap_display']}
         places = []
         for place, name in rd['ordered_places']:
@@ -2839,18 +2952,21 @@ def _dashboard_payload(conn, trow):
                 continue
             name = canon.get(name.strip().lower(), name.strip())
             dq = name.lower() in dqs
+            deduction = deductions.get(name.lower(), 0)
             laps = timed.get(name.lower())
-            raw = rd['lap_times'][laps['name']] if laps else []
+            raw = rd['lap_times'].get(laps['name'], []) if laps else []
+            # Missing splits have display cells but no numeric time.
+            indices = [i for i, (t, _) in enumerate(laps['laps'])
+                       if t != 'N/A'] if raw else []
             places.append({'place': place, 'player': name, 'dq': dq,
                            'color': colors.get(name, ''),
-                           'points': 0 if dq else
-                           POINTS.get(_place_sort_key(place), 0),
+                           'deduction': deduction,
+                           'points': _race_points(_place_num(place), dq, deduction),
                            # Lap times as the session page shows them,
                            # the race's best lap flagged.
                            'laps': [{'time': t, 'best': best}
                                     for t, best in laps['laps']] if laps else [],
-                           'fastest': min(range(len(raw)), key=raw.__getitem__)
-                           if laps else None,
+                           'fastest': indices[raw.index(min(raw))] if raw else None,
                            'total': laps['total'] if laps else None})
         title = ('GRAND FINAL' if overview['final'] and
                  row['session_id'] == overview['final']['session_id']
@@ -2900,6 +3016,8 @@ def _dashboard_payload(conn, trow):
             'all_time':  prior is None or fastest['time'] < prior['time'],
         }
 
+    if overview['status'] == 'complete':
+        overview['recap'] = _dashboard_recap(displays, blocks)
     overview['watchers'] = _dashboard_watchers(overview)
     overview['last_race'] = last_race
     overview['fastest_lap'] = fastest
@@ -3189,13 +3307,66 @@ def capture_heartbeat():
     return jsonify({'success': True})
 
 
+def _unknown_track(value):
+    # A slug is an artwork/learning key. It cannot stand in for a name.
+    key = re.sub(r'[\W_]+', '', value.lower())
+    return key in {'', 'unknown', 'unknowntrack', 'unknownmap', 'unknowncourse',
+                   'unrecognized', 'unrecognised', 'na', 'none', 'null'}
+
+
+def _unclear_order(places, roster):
+    """A results panel can have gaps for CPU drivers, but each human
+    needs a distinct, readable place."""
+    names = [name.strip().lower() for name in places.values()]
+    positions = [int(match[1]) if (match := re.fullmatch(
+        r'(\d{1,2})(?:st|nd|rd|th)?', place, re.I)) else 0
+        for place in places]
+    return (not roster or not names or not set(names) <= roster
+            or len(set(names)) != len(names)
+            or len(set(positions)) != len(positions)
+            or any(pos not in POINTS for pos in positions))
+
+
+def _capture_timing(results, laps, totals, players):
+    """Separate missing splits from measured times. Numeric lists stay
+    usable by the record, average and graph code, even after an N/A review."""
+    def valid(t):
+        return type(t) in (float, int) and 0 < t < math.inf
+
+    expected = results.pop('expected_laps', None)
+    results.pop('timing', None)
+    # Legacy watchers send no count. Any times prove timing was enabled.
+    if expected is None and not laps and not totals:
+        return {}, {}, []
+    laps = laps if isinstance(laps, dict) else {}
+    totals = totals if isinstance(totals, dict) else {}
+    splits = {name: values for name, values in laps.items() if isinstance(values, list)}
+    count = max((len(v) for v in splits.values()), default=0)
+    if type(expected) is int and 0 < expected <= 99:
+        count = max(count, expected)
+    count = max(count, 1)
+    clean_laps = {}
+    holes = {}
+    for name, values in splits.items():
+        times = [t for t in values if valid(t)]
+        if times:
+            clean_laps[name] = times
+        if len(times) != len(values):
+            holes[name] = [i for i, t in enumerate(values) if not valid(t)]
+    clean_totals = {n: t for n, t in totals.items() if valid(t)}
+    incomplete = [name for name in players if name and (
+        name not in clean_totals or len(clean_laps.get(name, [])) != count)]
+    if incomplete:
+        results['timing'] = {'laps': count, 'holes': holes}
+    return clean_laps, clean_totals, incomplete
+
+
 @app.route('/api/capture/race', methods=['POST'])
 @require_capture_token
 def capture_race():
     """Receive an auto-captured race. It lands as 'proposed' for admin
-    review, or straight as 'confirmed' when the auto-confirm setting is
-    on and every session player was read (a race with someone missing
-    always waits for review)."""
+    review, or straight as 'confirmed' when auto-confirm is on and
+    the track, order and any enabled timing are complete."""
     data        = request.get_json(silent=True) or {}
     session_id  = data.get('session_id')
     results     = data.get('results', {})
@@ -3210,9 +3381,14 @@ def capture_race():
 
     if not session_id:
         return jsonify({'error': 'session_id is required'}), 400
-    if (not isinstance(results, dict) or not isinstance(results.get('places'), dict)
-            or not results['places']):
+    if not isinstance(results, dict) or not isinstance(results.get('places'), dict):
         return jsonify({'error': 'results.places is required'}), 400
+    if results.pop('drink_deductions', {}) != {}:
+        return jsonify({'error': 'Set drink deductions in the app'}), 400
+    places = results['places']
+    for pos, name in places.items():
+        if not isinstance(name, str):
+            places[pos] = ''
 
     following = 'tournament_id' in data or 'switch' in data
     if following:
@@ -3260,11 +3436,11 @@ def capture_race():
     read_names = {str(n).strip().lower()
                   for n in results.get('places', {}).values()}
     players = json.loads(sess['players'] or '[]')
+    roster = {p.strip().lower() for p in players}
     if following:
-        roster = {p.strip().lower() for p in players}
         timed = {str(p).strip().lower() for times in (lap_times, total_times)
                  if isinstance(times, dict) for p in times}
-        if (read_names | timed) - roster:
+        if (read_names | timed) - roster - {''}:
             conn.close()
             return jsonify({'error': 'Captured players do not match this heat. '
                                      'Check the controller order.'}), 409
@@ -3277,13 +3453,19 @@ def capture_race():
     # auto-confirm. When the name was seen, picking the track once
     # teaches the template and later races on it commit untouched;
     # when it was never seen, the race must not land as Unknown Track.
-    unknown_track = not (track_slug or track_name)
+    unknown_track = _unknown_track(track_name)
+    if unknown_track:
+        track_name, track_slug = '', ''
+    unclear_order = _unclear_order(places, roster)
+    lap_times, total_times, incomplete = _capture_timing(
+        results, lap_times, total_times, players or places.values())
     # The watcher marks derived results (finish order reconstructed
     # from lap timing rather than read off a panel) as needing review.
-    needs_review = bool(data.get('needs_review'))
+    needs_review = bool(data.get('needs_review') or review_note)
     status, race_num = 'proposed', 0
     held_because = ''
-    if auto_confirm and not missing and not unknown_track and not needs_review:
+    if auto_confirm and not (missing or unclear_order or unknown_track
+                             or incomplete or needs_review):
         status, race_num = 'confirmed', _next_race_number(conn, session_id)
     elif auto_confirm:
         # Say why auto-confirm let this one wait, on the race card and
@@ -3291,16 +3473,23 @@ def capture_race():
         reasons = []
         if missing:
             reasons.append(f"{', '.join(missing)} not read off the results")
+        if unclear_order:
+            reasons.append('check the players and finishing positions')
         if unknown_track and track_hint:
             reasons.append('track not recognised (pick it once and later '
                            'races on it confirm themselves)')
         elif unknown_track:
             reasons.append('no track name was seen (pick the track)')
+        if incomplete:
+            reasons.append(f"incomplete lap or finish times for {', '.join(incomplete)}")
         if needs_review:
             reasons.append(review_note.rstrip('.') if review_note
                            else 'the watcher asked for a check')
         held_because = 'Auto-confirm held this race: ' + '; '.join(reasons) + '.'
         review_note = held_because[:300]
+    elif incomplete:
+        review_note = (review_note + ' Incomplete lap or finish times for '
+                       + ', '.join(incomplete) + '.').strip()
 
     cur = conn.execute(
         'INSERT INTO races (session_id, race_num, track_name, track_slug, '
@@ -3427,11 +3616,23 @@ def confirm_race(session_id, race_id):
     track_name = (data.get('track_name') or race['track_name'] or '').strip()
     track_slug = (data.get('track_slug') or race['track_slug'] or '').strip()
     results    = data.get('results')
+    original = json.loads(race['results'])
     if results is None:
-        results = json.loads(race['results']) if isinstance(race['results'], str) else race['results']
-    if not track_name:
+        results = original.copy()
+    if _unknown_track(track_name):
         conn.close()
         return jsonify({'error': 'Track name is required'}), 400
+
+    error = _validate_deductions(results)
+    if error or not results['places']:
+        conn.close()
+        return jsonify({'error': error or 'A finishing order is required'}), 400
+
+    results.pop('timing', None)
+    if original.get('timing'):
+        results['timing'] = original['timing']
+        if data.get('times_na') is True:
+            results['timing']['na'] = True
 
     # A reopened race keeps its number; a fresh proposal gets the next.
     next_num = race['race_num'] or _next_race_number(conn, session_id)
@@ -3507,13 +3708,12 @@ def export_csv(session_id):
         r    = json.loads(race['results']) if isinstance(race['results'], str) else race['results']
         pl   = r.get('places', {})
         dqs  = r.get('dqs', [])
-        pens = r.get('penalties', {})
         w.writerow([
             race['race_num'], race['track_name'],
             pl.get('1st',''), pl.get('2nd',''), pl.get('3rd',''), pl.get('4th',''),
             pl.get('5th',''), pl.get('6th',''), pl.get('7th',''), pl.get('8th',''),
             ', '.join(dqs),
-            '; '.join(f"{k}: {v}" for k, v in pens.items()),
+            '; '.join(_penalty_lines(r)),
         ])
 
     w.writerow([])
@@ -3554,13 +3754,12 @@ def export_all_csv():
             r    = json.loads(race['results']) if isinstance(race['results'], str) else race['results']
             pl   = r.get('places', {})
             dqs  = r.get('dqs', [])
-            pens = r.get('penalties', {})
             w.writerow([
                 race['race_num'], race['track_name'],
                 pl.get('1st',''), pl.get('2nd',''), pl.get('3rd',''), pl.get('4th',''),
                 pl.get('5th',''), pl.get('6th',''), pl.get('7th',''), pl.get('8th',''),
                 ', '.join(dqs),
-                '; '.join(f"{k}: {v}" for k, v in pens.items()),
+                '; '.join(_penalty_lines(r)),
             ])
             all_races_combined.append(race)
         w.writerow([])
@@ -3907,6 +4106,7 @@ def track_detail(track_name):
     for row in rows:
         results = json.loads(row['results'] or '{}')
         dqs = {d.lower() for d in results.get('dqs', [])}
+        deductions = _deductions(results)
         for pos, who in results.get('places', {}).items():
             who = (who or '').strip()
             if not who:
@@ -3916,11 +4116,12 @@ def track_detail(track_name):
                 'positions': [], 'best_lap': None, 'dqs': 0})
             p['races'] += 1
             num = _place_num(pos)
+            p['points'] += _race_points(num, who.lower() in dqs,
+                                        deductions.get(who.lower(), 0))
             if who.lower() in dqs:
                 p['dqs'] += 1
             elif num:
                 p['positions'].append(num)
-                p['points'] += POINTS.get(num, 0)
                 if num == 1:
                     p['wins'] += 1
         for who, laps in _parse_laps(row['lap_times']).items():
@@ -4118,8 +4319,9 @@ def player_stats(player_name):
             continue
 
         dqed      = pk in dqs_set
-        penalized = pk in pens_set
-        pts       = 0 if dqed else POINTS.get(my_pos, 0)
+        deduction = _deductions(results).get(pk, 0)
+        penalized = pk in pens_set or deduction > 0
+        pts       = _race_points(my_pos, dqed, deduction)
         player_races.append({
             'session_id': race['session_id'],
             'race_num':   race['race_num'],
@@ -4129,6 +4331,7 @@ def player_stats(player_name):
             'points':     pts,
             'dqed':       dqed,
             'penalized':  penalized,
+            'deduction':  deduction,
         })
 
     if not player_races:
@@ -4357,6 +4560,7 @@ def _race_display(row):
     rd['image_url'] = (track_image_path(rd['track_slug'])
                        if rd['track_slug'] else url_for('track_placeholder', slug='unknown'))
     places = rd['results'].get('places', {}) if isinstance(rd['results'], dict) else {}
+    rd['penalty_lines'] = _penalty_lines(rd['results'])
     rd['ordered_places'] = sorted(places.items(), key=lambda kv: _place_sort_key(kv[0]))
     tt = rd.get('total_times')
     if isinstance(tt, str) and tt:
@@ -4377,19 +4581,26 @@ def _race_display(row):
     lt = lt if isinstance(lt, dict) else {}
     rd['lap_times'] = lt
     rd['lap_display'] = []
-    if lt:
+    timing = rd['results'].get('timing', {})
+    show_na = timing.get('na')
+    if lt or show_na:
         best = min((lap for laps in lt.values() for lap in laps),
                    default=None)
         order = [name for _, name in rd['ordered_places']]
         for name in order + [n for n in lt if n not in order]:
-            laps = lt.get(name)
-            if not laps:
+            laps = lt.get(name, [])
+            if not name or (not laps and not show_na):
                 continue
+            cells = [(_fmt_secs(lap), lap == best) for lap in laps]
+            if show_na:
+                for i in timing['holes'].get(name, []):
+                    cells.insert(i, ('N/A', False))
+                cells.extend([('N/A', False)] * (timing['laps'] - len(cells)))
             rd['lap_display'].append({
                 'name': name,
-                'laps': [(_fmt_secs(lap), lap == best) for lap in laps],
+                'laps': cells,
                 'total': (_fmt_secs(rd['total_times'][name])
-                          if name in rd['total_times'] else None),
+                          if name in rd['total_times'] else 'N/A' if show_na else None),
             })
     rd['total_display'] = {name: _fmt_secs(v)
                            for name, v in rd['total_times'].items()}

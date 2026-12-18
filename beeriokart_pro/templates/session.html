@@ -132,7 +132,6 @@
           {% set r = race.results %}
           {% set places = r.get('places', {}) %}
           {% set dqs    = r.get('dqs', []) %}
-          {% set pens   = r.get('penalties', {}) %}
 
           <div class="race-row" data-race-id="{{ race.id }}"
                data-players="{{ places.values() | join(',') }}">
@@ -156,11 +155,13 @@
               {% if race.lap_display %}
                 {{ lap_table(race) }}
               {% endif %}
-              {% if pens %}
-                <div class="race-warn">
-                  🍺 {{ pens.items() | map(attribute=0) | join(', ') }}
-                </div>
-              {% endif %}
+              <div class="race-drinks">
+                <button type="button" class="btn btn-gray btn-nav"
+                        onclick="editDrinks({{ race.id }})">🍺 Penalties</button>
+                {% for line in race.penalty_lines %}
+                  <span>{{ line }}</span>
+                {% endfor %}
+              </div>
             </div>
 
             <div class="row-actions">
@@ -325,13 +326,25 @@
         </div>
         <div class="form-hint">
           Raced against CPUs? Change a place number to the real finish
-          (up to 24th). DQ scores the race as zero.
+          (up to 24th). DQ scores zero before drink deductions.
         </div>
       </div>
 
-      <!-- Penalties -->
+      <div class="form-group" id="timingReview" hidden>
+        <label class="check-label">
+          <input type="checkbox" id="timesNA">
+          <span>Mark missing lap and finish times as N/A</span>
+        </label>
+        <div class="form-hint">Recorded times stay on the race. N/A times are excluded from lap records.</div>
+      </div>
+
+      <div class="form-group" id="drinkFields">
+        <div class="form-label">🍺 UNFINISHED BEER</div>
+        <div class="form-hint">Enter points to subtract for this race. Clear a number to remove the penalty.</div>
+        <div id="drinkInputs"></div>
+      </div>
       <div class="form-group">
-        <label class="form-label">🍺 DRINK PENALTIES</label>
+        <label class="form-label" for="penaltiesInput">OTHER PENALTY NOTES (NO POINTS)</label>
         <input type="text" id="penaltiesInput" class="form-control"
                placeholder="Player: reason"
                autocomplete="off">

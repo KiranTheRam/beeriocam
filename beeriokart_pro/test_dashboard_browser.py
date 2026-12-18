@@ -357,3 +357,56 @@ def test_tournament_race_settings(client, browser_page):
     page.wait_for_selector('#editTournamentModal', state='hidden')
     o = tdata(client, tid)
     assert o['final_races'] == 4 and o['races_per_heat'] == 2
+
+
+def test_crowned_dashboard_cycles_tracks_and_shows_penalties(client, browser_page):
+    page, base = browser_page
+    players = ['Maya', 'Alex', 'Dylan', 'Ishaan']
+    tid = make_tournament(client, name='Friday Night Cup', races=6,
+                          groups=[players]).get_json()['id']
+    sid = tdata(client, tid)['final']['session_id']
+    tracks = ['Crown City', 'Whistlestop Summit', 'DK Spaceport',
+              'Mario Bros. Circuit', 'Great Block Ruins', 'Rainbow Road']
+    for track in tracks:
+        timed_race(client, sid, players, track)
+    rid = client.get(f'/sessions/{sid}/data').get_json()['races'][0]['id']
+    client.patch(f'/sessions/{sid}/races/{rid}', json={
+        'drink_deductions': {'Maya': 5, 'Ishaan': 10, 'Alex': 3, 'Dylan': 2}})
+    client.post(f'/tournaments/{tid}/complete', json={})
+    page.emulate_media(reduced_motion='reduce')
+    page.set_viewport_size({'width': 1280, 'height': 720})
+    page.goto(f'{base}/tournaments/{tid}/dashboard')
+    page.wait_for_selector('.lap-recap')
+    page.evaluate('document.fonts.ready')
+    assert page.locator('.lap-recap .page-count').inner_text() == '1 / 2'
+    assert 'Maya' in page.locator('.recap-line').nth(1).inner_text()
+    assert '−10 pts' in page.locator('.drink-grid').inner_text()
+    assert '+-' not in page.locator('.scorecard').inner_text()
+    assert page.evaluate("""() => {
+        const recap = document.querySelector('#tournamentRecap').getBoundingClientRect();
+        const drinks = document.querySelector('.drink-recap').getBoundingClientRect();
+        return drinks.bottom <= recap.bottom + 1 && document.documentElement.scrollHeight <= innerHeight;
+    }""")
+    page.evaluate('recapPage++; renderRecap(tournament.recap)')
+    assert 'Rainbow Road' in page.locator('.lap-recap').inner_text()
+    assert 'Dylan' in page.locator('.drink-grid').inner_text()
+    page.set_viewport_size({'width': 375, 'height': 812})
+    page.locator('.lap-recap .page-count').wait_for(state='detached')
+    assert page.locator('.lap-recap .recap-line > strong').all_text_contents() == tracks
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+
+def test_penalty_refreshes_open_tournament_standings(client, browser_page):
+    page, base = browser_page
+    tid = make_tournament(client).get_json()['id']
+    group = tdata(client, tid)['groups'][0]
+    sid = group['session_id']
+    add_race(client, sid, group['players'])
+    rid = client.get(f'/sessions/{sid}/data').get_json()['races'][0]['id']
+    page.goto(f'{base}/tournaments/{tid}')
+    page.evaluate('pollTournamentState()')
+    leader = page.locator('#tourneyGroups .player-name').first
+    assert leader.inner_text() == 'Maya'
+    client.patch(f'/sessions/{sid}/races/{rid}', json={'drink_deductions': {'Maya': 8}})
+    page.evaluate('pollTournamentState()')
+    assert leader.inner_text() == 'Ishaan'

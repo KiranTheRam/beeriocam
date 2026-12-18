@@ -30,11 +30,13 @@ def test_parallel_feeds_through_grand_final(tmp_path, monkeypatch, final_setup):
         monkeypatch.syspath_prepend(str(root / directory))
 
     import app
-    from capture_flow import CaptureFlow, GLIMPSE_EVERY, PANEL_CLEAR_CHECKS
+    from capture_flow import (CaptureFlow, GLIMPSE_EVERY, PANEL_CLEAR_CHECKS,
+                              POST_LOCKOUT_SECONDS)
     from detector import ScreenStabilityDetector
     from flask_client import FlaskClient
     from follow import SwitchFollower
     from vision.color_reader import ColorReader
+    from vision.track_reader import TrackMatcher
 
     monkeypatch.setattr(app, 'DB_PATH', str(tmp_path / 'cup.db'))
     monkeypatch.setattr(app, 'CAPTURES_DIR', str(tmp_path / 'frames'))
@@ -56,11 +58,17 @@ def test_parallel_feeds_through_grand_final(tmp_path, monkeypatch, final_setup):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
 
+    # The synthetic feed has only the results panel. Supply a known
+    # course-select tooltip so these races qualify for auto-confirm.
+    tooltip = np.full((24, 120), 255, np.uint8)
+
     def watcher(number):
         client = FlaskClient(f'http://127.0.0.1:{server.server_port}', 'test-token')
         tournament = client.list_targets()[0]
         flow = CaptureFlow(ColorReader(), client, None, ScreenStabilityDetector(),
                            {}, save_captures=False, notify_sound=False)
+        flow.track_matcher = TrackMatcher({'mkworld_crown_city': {
+            'name': 'Crown City', 'masks': [tooltip]}})
         flow.follower = SwitchFollower(client, tournament, number,
                                        reader_factory=lambda m: ColorReader(players=m))
         flow.follower.beat()
@@ -68,17 +76,20 @@ def test_parallel_feeds_through_grand_final(tmp_path, monkeypatch, final_setup):
         return flow
 
     def race(flow, order):
+        # A race elapses between results panels on a feed without lap timing.
+        now = (flow._posted_at or 0) + POST_LOCKOUT_SECONDS + 1
+        flow._race_track_crop = tooltip
         frame = panel(order)
         for _ in range(8):
-            flow.on_frame(frame)
+            flow.on_frame(frame, t=now)
         assert flow.last_race['state'] == 'confirmed'
         flow.follower.beat()
         # The old results panel lingers during the roster handoff.
         for _ in range(8):
-            flow.on_frame(frame)
+            flow.on_frame(frame, t=now)
         blank = np.zeros_like(frame)
         for _ in range(GLIMPSE_EVERY * PANEL_CLEAR_CHECKS + 2):
-            flow.on_frame(blank)
+            flow.on_frame(blank, t=now)
         return flow.last_race['places']['1st']
 
     try:
@@ -93,6 +104,7 @@ def test_parallel_feeds_through_grand_final(tmp_path, monkeypatch, final_setup):
         overview = admin.get('/dashboard/data').get_json()['tournament']
         assert overview['run_sheet']['action'] == 'advance'
         assert [len(g['races']) for g in overview['groups']] == [2, 2, 2, 2]
+        assert overview['last_race']['track'] == 'Crown City'
         assert len(list((tmp_path / 'frames').glob('*.jpg'))) == 8
         assert admin.post(f'/tournaments/{tid}/advance', json={
             'players': ['A1', 'B4', 'C1', 'D4'], **final_setup}).get_json()['success']

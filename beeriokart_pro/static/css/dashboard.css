@@ -483,3 +483,56 @@ aside .standing small { font-size: 1.15rem; }
   .laps .who { display: inline; max-width: none; }
   .podium h2 { font-size: 3rem; }
 }
+
+/* After the crown, keep the podium and final results on screen while
+   the tournament's timed courses and drink penalties cycle beside them. */
+.scorecard small { color: #ffad93; font-weight: 900; margin-left: .4em; }
+#tournamentRecap {
+  min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: .9rem;
+}
+#tournamentRecap section {
+  background: var(--card); border-radius: 1.15rem; border: .16rem solid #080b1a;
+  box-shadow: 0 .32rem #070914, inset 0 0 0 1px #373e60;
+  display: flex; flex-direction: column; justify-content: center;
+  padding: 1.1rem 1.4rem;
+}
+#tournamentRecap h2 {
+  display: flex; justify-content: space-between; align-items: center;
+  color: var(--yellow); font: 1.04rem/1.5 var(--display-font); text-transform: uppercase;
+}
+#tournamentRecap strong {
+  display: block; min-width: 0; overflow: hidden; white-space: nowrap;
+  font-size: 1.35rem; font-weight: 900;
+}
+.page-count { font: 900 1.1rem var(--body-font); color: var(--mut); }
+.lap-recap, .drink-recap:only-child { flex: 1; }
+.recap-line {
+  display: grid; align-items: center; gap: 1rem;
+  grid-template-columns: minmax(0, 1.2fr) repeat(2, minmax(0, 1fr));
+  border-top: 1px solid #394261; padding-block: .3rem;
+  flex: 1; max-height: 6rem;
+}
+.recap-line.eyebrow { flex: none; color: #c1c9e2; border: none; margin-top: .4rem; }
+.recap-line > :nth-child(2) { color: #70edb8; }
+.recap-line > :nth-child(3), .drink-grid b { color: #ffad93; }
+.recap-line span strong { color: var(--ink); }
+.recap-line b { font-weight: 950; }
+.drink-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; margin-top: .7rem; }
+.drink-grid span { color: #c1c9e2; }
+@media (min-width: 761px) {
+  #dashMain[data-mode="complete"]:has(#tournamentRecap:not([hidden])) {
+    grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr);
+  }
+  #dashMain[data-mode="complete"] aside { grid-column: 1 / -1; }
+  #tournamentRecap { container-type: size; }
+  #tournamentRecap section { padding-block: min(1.1rem, 3cqh); }
+  .recap-line { font-size: min(1.25rem, 4cqh); max-height: 5rem; }
+  .recap-line > span { display: flex; align-items: baseline; gap: .5em; justify-content: space-between; }
+  .recap-line b { flex: none; }
+  #tournamentRecap .recap-line strong { font-size: min(1.45rem, 4.1cqh); }
+  #tournamentRecap .recap-line.eyebrow { font-size: 1rem; }
+}
+@media (max-width: 760px) {
+  .recap-line { padding-block: .65rem; }
+  .scorecard small { display: block; margin: 0; }
+}

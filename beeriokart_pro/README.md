@@ -79,3 +79,21 @@ are linked to a racer land on their own player page.
   or service-token policy in Access for `/api/capture/*`.
 * Removing a user on the USERS page only resets them. To keep someone
   out, remove them from the Access policy.
+
+## Race review and penalties
+
+The session's **Review** button lets a host correct an unknown track or
+finishing order and mark missing lap and finish times as **N/A**. The
+watcher reports the expected lap count when timing is enabled. Update
+the watcher and app together.
+
+Use **🍺 Penalties** on a race to subtract whole points for an unfinished
+beer. Enter the amount to take off each player's score. Clear it to undo
+the deduction. You can also enter deductions when adding or reviewing a
+race. A deduction can take a score below zero and leaves the finish and
+win count intact. Existing penalty notes carry no point value.
+
+After crowning the champion, the tournament dashboard shows the fastest
+and slowest timed laps on each track and totals unfinished beers and
+points deducted by player. It includes confirmed group and final races.
+Long lists rotate on a monitor and appear in full on phones.

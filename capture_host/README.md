@@ -229,8 +229,12 @@ the name tooltip on the course-select map (as a text image, no OCR,
 no model) and sends it with the race. The first time a track is picked on
 the confirm screen, the app files that tooltip as the track's
 signature; from then on races on that track arrive with the track
-already set. With auto-confirm on, a recognised track means the race
-needs no touch at all.
+already set. Auto-confirm requires a known track and a distinct place for
+each player. When timing is enabled, any missing laps or finish times
+also send the race to review. Update the watcher along with the app so
+a completely missed clock can be distinguished from disabled timing.
+On review, choose **Mark missing lap and finish times as N/A** to keep
+the measured splits and exclude the gaps from records.
 
 If the lap reader saw a player racing but never saw them cross the
 line while someone else did, the race posts with that player ticked as

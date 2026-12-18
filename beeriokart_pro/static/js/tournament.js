@@ -463,7 +463,7 @@ function _tStateKey(state) {
     const norm = ids => [...ids].map(Number).sort((a, b) => a - b);
     // Seating and watcher presence are on the run sheet, so a moved
     // heat or a watcher coming online redraws it too.
-    sessions[sid] = { p: norm(s.pending), c: norm(s.confirmed),
+    sessions[sid] = { p: norm(s.pending), c: norm(s.confirmed), scores: s.scores,
                       sw: s.switch, o: s.order, w: !!s.watcher };
   });
   return JSON.stringify({ status: state.status, setup: state.setup, sessions });
