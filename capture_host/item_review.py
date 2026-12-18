@@ -17,6 +17,13 @@ LAYOUTS = {
     3: "P1 top left, P2 top right, P3 bottom left, ignore bottom right",
     4: "P1 top left, P2 top right, P3 bottom left, P4 bottom right",
 }
+ITEM_NAMES = {
+    "red shells": "red shell", "triple red shells": "red shell",
+    "triple red shell": "red shell", "spiny shell": "blue shell",
+    "super star": "star", "triple mushroom": "mushroom",
+    "triple mushrooms": "mushroom", "triple banana": "banana",
+    "triple bananas": "banana",
+}
 SCHEMA = {
     "type": "object", "additionalProperties": False,
     "properties": {
@@ -26,13 +33,21 @@ SCHEMA = {
             "properties": {
                 "sample": {"type": "integer"},
                 "player": {"type": "integer", "enum": [1, 2, 3, 4]},
-                "action": {"type": "string", "enum": ["used", "hit"]},
+                "action": {"type": "string", "enum": ["used", "hit", "rescued"]},
                 "item": {"type": "string"},
             },
             "required": ["sample", "player", "action", "item"],
         }},
+        "positions": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False,
+            "properties": {
+                "sample": {"type": "integer"},
+                "ranks": {"type": "array", "items": {"type": "integer"}},
+            },
+            "required": ["sample", "ranks"],
+        }},
     },
-    "required": ["readable", "events"],
+    "required": ["readable", "events", "positions"],
 }
 
 PROMPT = """These are chronological samples of a Mario Kart World race.
@@ -41,8 +56,15 @@ Report only clear, distinct events, once at the first sample showing them.
 Use 'used' for activating an item or throwing a projectile. Use 'hit' for
 being struck by an item (the player is the victim). Give a short lowercase
 item name, e.g. 'red shell', 'green shell', 'banana', 'mushroom', 'star'.
-Count individual shell releases, including from triples. Never count
-holding, collecting, dragging, incoming warnings, blocked shells, or
+Use 'blue shell' for a spiny shell. Count releases from triples separately.
+Use 'banana' for a banana dropped behind a kart and 'banana throw' for
+a forward throw.
+Use 'rescued' with item 'lakitu' once per visible recovery by Lakitu.
+For each sample marked RANKS, read the large race position in each human
+viewport. Return one positions entry with ranks in controller order,
+e.g. [4, 12, 0, 1] for four humans. Use 0 for unreadable, finished or
+not racing. Never infer positions from player numbers or the minimap.
+Never count holding, collecting, dragging, incoming warnings, blocked shells, or
 spinning without visible cause. Do not infer a hit from a throw or guess
 the attacker. Ignore CPU views, replays, menus, and results screens.
 Skip ambiguous events. A previous sample marked context is for comparison
@@ -91,31 +113,40 @@ def batches(path, go):
 
 def read_events(helper, path, go, seats):
     previous = None
-    events = []
+    events, positions = [], []
     for batch in batches(path, go):
         blocks = []
         if previous:
             blocks.extend([{"type": "text", "text": "Context only"}, previous])
         for i, (_, image) in enumerate(batch, 1):
-            blocks.extend([{"type": "text", "text": f"Sample {i}"}, image])
+            label = f"Sample {i}" + (" RANKS" if i % 4 == 1 else "")
+            blocks.extend([{"type": "text", "text": label}, image])
         previous = batch[-1][1]
         data = helper.ask_images(blocks, PROMPT.format(layout=LAYOUTS[seats]), SCHEMA)
         if not data.get("readable"):
             raise VisionError("unreadable gameplay")
+        # Drop ambiguous rank readings independently of item recognition.
+        readings = {}
+        for snapshot in data.get("positions", []):
+            sample, ranks = snapshot["sample"], snapshot["ranks"]
+            if (1 <= sample <= len(batch) and sample % 4 == 1 and len(ranks) == seats
+                    and all(0 <= n <= 24 for n in ranks)):
+                readings[sample] = [n if ranks.count(n) == 1 else 0 for n in ranks]
+        positions.extend({"second": batch[i-1][0], "ranks": readings[i]}
+                         for i in sorted(readings))
         for event in data["events"]:
             sample, number = event["sample"], event["player"]
             if not (1 <= number <= seats and 1 <= sample <= len(batch)):
                 raise VisionError("unknown controller or sample")
             item = " ".join(event["item"].lower().replace("_", " ").split())
-            if item in ("red shells", "triple red shells", "triple red shell"):
-                item = "red shell"
-            if not item or len(item) > 40 or event["action"] not in ("used", "hit"):
+            item = "lakitu" if event["action"] == "rescued" else ITEM_NAMES.get(item, item)
+            if not item or len(item) > 40 or event["action"] not in ("used", "hit", "rescued"):
                 raise VisionError("invalid item event")
             row = {"second": batch[sample - 1][0], "seat": number,
                    "action": event["action"], "item": item}
             if row not in events:
                 events.append(row)
-    return events
+    return events, positions
 
 
 class ItemReviewer:
@@ -150,14 +181,14 @@ class ItemReviewer:
             # A discarded/undone race fails this check before any paid calls.
             report("running")
             try:
-                events = read_events(self.helper, clip.path, go, seats)
+                events, positions = read_events(self.helper, clip.path, go, seats)
             except (ValueError, cv2.error):
                 report("failed", error="recording")
             except Exception as exc:
                 self.log(f"Item review for race {race_id} failed ({type(exc).__name__}).")
                 report("failed", error="claude")
             else:
-                report("complete", events=events)
+                report("complete", events=events, positions=positions)
                 self.log(f"Item review for race {race_id}: {len(events)} events.")
         except CaptureClientError as exc:
             self.log(f"Could not update item review for race {race_id} ({exc.status}).")

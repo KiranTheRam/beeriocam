@@ -315,6 +315,11 @@ per race to the configured Claude model. This incurs additional API
 usage. No audio, roster or video file is uploaded. Anything visible in
 the game frames may be sent, including on-screen names.
 
+The same batches ask for item uses, hits, Lakitu rescues and positions
+in each human player's viewport about every fourth sample. The watcher
+discards ambiguous ranks. This adds output tokens without extra image
+batches. The web app uses the results for [tournament awards](../beeriokart_pro/README.md#awards-and-crowning).
+
 The dashboard shows the review status. In the session, expand **Items**
 on a race to see the estimated events and their times from GO. Brief
 events can be missed or misidentified, especially in small split-screen

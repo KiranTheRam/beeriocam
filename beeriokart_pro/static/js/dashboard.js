@@ -289,6 +289,7 @@ function renderRecap({tracks, drinks}) {
 phone.addEventListener('change', () => {
   if (tournament?.recap) {
     renderRecap(tournament.recap);
+    renderAwards(tournament.awards);
     renderItems(tournament);
     fitLabels();
   }
@@ -302,7 +303,8 @@ function renderFinal(main, o, previous) {
   const result = latest([final]);
   let left, right = '';
   if (o.status === 'complete') {
-    left = podium(o);
+    left = `<div class="podium-panel">${podium(o)}</div>
+      <section id="awardWidget" aria-label="Tournament awards"></section>`;
     right = scorecard(final);
     if (!previous?.recap) recapPage = 0;
     renderRecap(o.recap);
@@ -319,6 +321,32 @@ function renderFinal(main, o, previous) {
   side.hidden = !right;
   updateLane(lane, left, result, previous);
   updateLane(side, right, result, previous);
+  if (o.status === 'complete') renderAwards(o.awards);
+}
+
+// Keep a permanent spot under the podium. Only the award changes,
+// so rotating the winners never restarts the champion's celebration.
+let awardTimer;
+function renderAwards(awards, index = 0) {
+  clearTimeout(awardTimer);
+  const widget = byId('awardWidget');
+  if (!widget) return;
+  widget.hidden = !awards.length;
+  const shown = phone.matches ? awards : awards.slice(index, index + 1);
+  widget.innerHTML = shown.map(a => `
+    <div class="award-row">
+      <span aria-hidden="true">${a.icon}</span>
+      <div><h3>${esc(a.title)}</h3>
+        <span>${a.estimate ? 'Est. · ' : ''}${esc(a.detail)}</span></div>
+      <div><span class="eyebrow">Awards${phone.matches ? '' : ` · ${index + 1}/${awards.length}`}</span>
+        <strong>${esc(a.players.join(' / '))}</strong></div>
+    </div>`).join('');
+  if (!phone.matches && awards.length > 1) {
+    awardTimer = setTimeout(() => {
+      renderAwards(awards, (index + 1) % awards.length);
+      fitLabels();
+    }, 6000);
+  }
 }
 
 function podium(o) {
@@ -470,6 +498,8 @@ function renderFoot(o) {
 
 function apply(data) {
   const o = data.tournament;
+  clearTimeout(awardTimer);
+  showAwards(o, poll);
   const previous = tournament?.id === o?.id ? tournament : null;
   byId('dashEmpty').hidden = !!o;
   byId('dashMain').hidden = byId('dashFoot').hidden = !o;
@@ -526,7 +556,7 @@ function fitLabels() {
   const labels = document.querySelectorAll(
     '#dashName, .finish-copy > *, .standing strong, .starter strong, .step strong, ' +
     '.podium h2, .up-next div > span, .scorecard th, .scorecard td, #tournamentRecap strong, ' +
-    '#itemLeaders strong, #dashFast strong, #dashFast span:last-child');
+    '#awardWidget strong, #itemLeaders strong, #dashFast strong, #dashFast span:last-child');
   for (const el of labels) {
     el.style.fontSize = '';
     el.classList.remove('wrap-name');

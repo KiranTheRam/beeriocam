@@ -19,6 +19,7 @@ from flask import (Flask, g, render_template, request, jsonify,
                    redirect, url_for, Response, send_from_directory,
                    session as flask_session)
 
+from awards import tournament_awards
 import item_stats
 import planner
 
@@ -348,6 +349,7 @@ def init_db():
         "ALTER TABLE sessions ADD COLUMN stage TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE sessions ADD COLUMN group_label TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE tournaments ADD COLUMN final_races INTEGER",
+        "ALTER TABLE tournaments ADD COLUMN ceremony TEXT NOT NULL DEFAULT ''",
         # Night planner: how many Switches a tournament has (those with
         # capture are numbered first), and which Switch each heat plays
         # on plus its place in that Switch's queue. 0 = not seated yet.
@@ -392,8 +394,13 @@ def init_db():
                 conn.execute('UPDATE sessions SET switch_num = 1, '
                              'play_order = 1 WHERE id = ?', (r['id'],))
 
+    pending = conn.execute(
+        "SELECT id, ceremony FROM tournaments WHERE status = 'final' AND ceremony != ''"
+    ).fetchall()
     conn.commit()
     conn.close()
+    for row in pending:
+        _schedule_crown(row['id'], row['ceremony'])
 
     # First boot: install the bundled track-name templates (harvested
     # from real capture footage) so track auto-fill works out of the
@@ -1128,6 +1135,7 @@ def _tournament_overview(conn, trow):
         'races_per_heat': target,
         'final_races':    trow['final_races'],
         'champion':       trow['champion'],
+        'ceremony':       _public_ceremony(trow['ceremony']),
         'created_at':     trow['created_at'],
         'groups':         groups,
         'final_seats':    final_seats,
@@ -1930,6 +1938,9 @@ def update_tournament(tournament_id):
     if not trow or _is_night(trow):
         conn.close()
         return jsonify({'error': 'Tournament not found'}), 404
+    if trow['ceremony']:
+        conn.close()
+        return jsonify({'error': 'Finish the awards before editing the tournament'}), 409
     children = _tournament_children(conn, tournament_id)
 
     new_name = trow['name']
@@ -2130,7 +2141,7 @@ def tournament_state(tournament_id):
     full overview when any of this changes."""
     conn = get_db(snapshot=True)
     trow = conn.execute(
-        'SELECT status, switches, capture_switches, races_per_heat, final_races '
+        "SELECT status, ceremony != '' AS showing, switches, capture_switches, races_per_heat, final_races "
         "FROM tournaments WHERE id = ? AND kind = 'tournament'",
         (tournament_id,)).fetchone()
     if not trow:
@@ -2154,6 +2165,7 @@ def tournament_state(tournament_id):
         }
     conn.close()
     return jsonify({'status': trow['status'], 'sessions': sessions,
+                    'showing': bool(trow['showing']),
                     'setup': [trow['switches'], trow['capture_switches'],
                               trow['races_per_heat'], trow['final_races']]})
 
@@ -2238,6 +2250,69 @@ def tournament_advance(tournament_id):
     return jsonify({'success': True})
 
 
+# One server clock for the host and all spectator displays. Keep the
+# chosen champion private until the last card has finished.
+AWARD_INTRO_MS = 2200
+AWARD_CARD_MS = 4200
+
+
+def _ceremony_awards(races, players):
+    def inputs():
+        for row in races:
+            results = json.loads(row['results'])
+            try:
+                laps = json.loads(row['lap_times'] or '{}')
+            except ValueError:
+                laps = {}
+            track = row['track_name'].strip()
+            yield {'id': row['id'], 'results': results,
+                   'track': '' if _unknown_track(track) else track.casefold(),
+                   'lap_times': laps if isinstance(laps, dict) else {},
+                   'item_review': row['item_review'],
+                   'finishes': [(_place_num(pos), name) for pos, name in
+                                results.get('places', {}).items()]}
+
+    return tournament_awards(inputs(), players)
+
+
+def _public_ceremony(raw):
+    if raw:
+        show = json.loads(raw)
+        return {'awards': show['awards'], 'started': show['started'],
+                'elapsed': max(0, int(time.time() * 1000) - show['started']),
+                'intro': show['intro'], 'duration': show['duration']}
+
+
+def _finish_ceremony(conn, tournament_id, raw):
+    """The exact snapshot guards against skip, undo, and a later re-crown."""
+    changed = conn.execute(
+        "UPDATE tournaments SET status = 'complete', champion = ?, ceremony = '' "
+        "WHERE id = ? AND status = 'final' AND ceremony = ?",
+        (json.loads(raw)['champion'], tournament_id, raw)).rowcount
+    conn.commit()
+    if changed:
+        bump_change()
+
+
+def _schedule_crown(tournament_id, raw):
+    """Independent of browser tabs. Startup resumes pending shows and
+    immediately settles any that expired while the app was offline."""
+    def finish():
+        conn = get_db()
+        try:
+            _finish_ceremony(conn, tournament_id, raw)
+        finally:
+            conn.close()
+
+    remaining = json.loads(raw)['ends'] / 1000 - time.time()
+    if remaining <= 0:
+        finish()
+    else:
+        timer = threading.Timer(remaining, finish)
+        timer.daemon = True
+        timer.start()
+
+
 @app.route('/tournaments/<int:tournament_id>/complete', methods=['POST'])
 @require_kart
 def tournament_complete(tournament_id):
@@ -2253,6 +2328,15 @@ def tournament_complete(tournament_id):
     if trow['status'] != 'final':
         conn.close()
         return jsonify({'error': 'There is no grand final to complete'}), 400
+    if trow['ceremony']:
+        show = json.loads(trow['ceremony'])
+        if data.get('skip') == show['started']:
+            _finish_ceremony(conn, tournament_id, trow['ceremony'])
+        conn.close()
+        return jsonify({'success': True})
+    if 'skip' in data:
+        conn.close()
+        return jsonify({'error': 'No awards in progress'}), 409
     final = conn.execute(
         "SELECT * FROM sessions WHERE tournament_id = ? AND stage = 'final'",
         (tournament_id,)).fetchone()
@@ -2281,6 +2365,25 @@ def tournament_complete(tournament_id):
             return jsonify({'error': 'No readable results in the final '
                                      'yet. Check its races'}), 400
         champion = standings[0][0]
+
+    if data.get('preshow'):
+        rows = conn.execute(
+            'SELECT r.* FROM races r JOIN sessions s ON r.session_id = s.id '
+            "WHERE s.tournament_id = ? AND r.status = 'confirmed'", (tournament_id,))
+        roster = [p for child in _tournament_children(conn, tournament_id)
+                  for p in json.loads(child['players'])]
+        awards = _ceremony_awards(rows, roster)
+        started = int(time.time() * 1000)
+        show = dict(awards=awards, champion=champion, started=started,
+                    intro=AWARD_INTRO_MS, duration=AWARD_CARD_MS,
+                    ends=started + AWARD_INTRO_MS + len(awards) * AWARD_CARD_MS)
+        raw = json.dumps(show)
+        conn.execute('UPDATE tournaments SET ceremony = ? WHERE id = ?',
+                     (raw, tournament_id))
+        conn.commit()
+        conn.close()
+        _schedule_crown(tournament_id, raw)
+        return jsonify({'success': True})
 
     conn.execute(
         "UPDATE tournaments SET status = 'complete', champion = ? "
@@ -2338,7 +2441,7 @@ def tournament_reopen_groups(tournament_id):
         _delete_session_captures(conn, final['id'])
         conn.execute('DELETE FROM sessions WHERE id = ?', (final['id'],))
     conn.execute(
-        "UPDATE tournaments SET status = 'group', champion = '' "
+        "UPDATE tournaments SET status = 'group', champion = '', ceremony = '' "
         'WHERE id = ?', (tournament_id,))
     conn.commit()
     conn.close()
@@ -3035,6 +3138,7 @@ def _dashboard_payload(conn, trow):
 
     if overview['status'] == 'complete':
         overview['recap'] = _dashboard_recap(displays, blocks)
+        overview['awards'] = _ceremony_awards(races, overview['all_players'])
     overview['watchers'] = _dashboard_watchers(overview)
     overview['last_race'] = last_race
     overview['fastest_lap'] = fastest

@@ -55,14 +55,31 @@ def transition(review, data):
         if (not isinstance(e, dict) or set(e) != {'seat', 'item', 'action', 'second'}
                 or type(e['seat']) is not int or not 1 <= e['seat'] <= len(review['players'])
                 or type(e['second']) not in (int, float) or not 0 <= e['second'] <= 1200
-                or e['action'] not in ('used', 'hit')
+                or e['action'] not in ('used', 'hit', 'rescued')
+                or (e['action'] == 'rescued' and e['item'] != 'lakitu')
                 or not isinstance(e['item'], str) or not 1 <= len(e['item'].strip()) <= 40):
             raise ValueError('Invalid item event')
         key = (e['seat'], e['item'], e['action'], e['second'])
         if key in seen:
             raise ValueError('Duplicate item event')
         seen.add(key)
-    return {'status': 'complete', 'players': review['players'],
+    positions = data.get('positions', [])
+    if not isinstance(positions, list) or len(positions) > 360:
+        raise ValueError('Invalid position samples')
+    previous = -1
+    for sample in positions:
+        if (not isinstance(sample, dict) or set(sample) != {'second', 'ranks'}
+                or type(sample['second']) not in (int, float)
+                or not (0 <= sample['second'] <= 1200 and sample['second'] > previous)
+                or not isinstance(sample['ranks'], list)
+                or len(sample['ranks']) != len(review['players'])
+                or any(type(rank) is not int or not 0 <= rank <= 24 for rank in sample['ranks'])):
+            raise ValueError('Invalid position sample')
+        ranks = [n for n in sample['ranks'] if n]
+        if len(set(ranks)) != len(ranks):
+            raise ValueError('Duplicate position in sample')
+        previous = sample['second']
+    return {'status': 'complete', 'players': review['players'], 'positions': positions,
             'events': sorted(events, key=lambda e: e['second'])}
 
 
@@ -77,7 +94,7 @@ def describe(review):
         lines = []
         for event in review['events']:
             name = review['players'][event['seat'] - 1]
-            action = 'used' if event['action'] == 'used' else 'hit by'
+            action = {'used': 'used', 'hit': 'hit by', 'rescued': 'rescued by'}[event['action']]
             mins, secs = divmod(event['second'], 60)
             lines.append(f"{int(mins)}:{secs:04.1f} · {name} {action} {event['item']}")
         label = (f'{len(lines)} estimated events' if lines else 'No clear events')
