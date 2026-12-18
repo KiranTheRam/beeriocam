@@ -2095,6 +2095,77 @@ def test_preshow_survives_restart_skip_undo_and_duplicate_requests(client, monke
     assert o['awards'][0]['title'] == 'Most Wins'
 
 
+def test_host_steps_pauses_and_replays_the_awards(client, monkeypatch):
+    login(client)
+    tid = make_tournament(client, groups=named_groups(3)).get_json()['id']
+    path = f'/tournaments/{tid}'
+    sid = tdata(client, tid)['final']['session_id']
+    add_race(client, sid, ['A1', 'A2', 'A3'])
+    add_race(client, sid, ['A2', 'A1', 'A3'])
+    rid = client.get(f'/sessions/{sid}/data').get_json()['races'][0]['id']
+    client.patch(f'/sessions/{sid}/races/{rid}', json={'drink_deductions': {'A3': 1}})
+    clock = [1_000_000]
+    monkeypatch.setattr(beerio, '_now_ms', lambda: clock[0])
+    scheduled = []
+    monkeypatch.setattr(beerio, '_schedule_crown', lambda *args: scheduled.append(args))
+    intro, card = beerio.AWARD_INTRO_MS, beerio.AWARD_CARD_MS
+
+    def show():
+        return tdata(client, tid)['ceremony']
+
+    def act(action, started=None):
+        started = show()['started'] if started is None else started
+        return client.post(path + '/awards', json={'action': action, 'started': started})
+
+    assert client.post(path + '/awards', json={'action': 'replay'}).status_code == 400
+    client.post(path + '/complete', json={'preshow': True, 'champion': 'A2'})
+    count = len(show()['awards'])
+    assert count >= 2
+    version = client.get(path + '/state').get_json()['showing']
+
+    # Back during the intro stays at the start; next jumps card by card.
+    assert act('prev').status_code == 200 and show()['elapsed'] == 0
+    clock[0] += intro + 100
+    assert act('next').status_code == 200
+    assert show()['elapsed'] == intro + card
+    assert client.get(path + '/state').get_json()['showing'] != version
+    assert act('prev').status_code == 200 and show()['elapsed'] == intro
+    assert act('prev').status_code == 200 and show()['elapsed'] == intro
+
+    # Paused, the show holds its place and no crown is scheduled.
+    clock[0] += 1500
+    assert act('pause').status_code == 200
+    clock[0] += 60_000
+    assert show()['paused'] and show()['elapsed'] == intro + 1500
+    assert json.loads(scheduled[-1][1])['ends'] is None
+    assert act('resume').status_code == 200
+    clock[0] += 500
+    assert not show()['paused'] and show()['elapsed'] == intro + 2000
+    assert act('next', started=12345).status_code == 409
+
+    # Next on the last card crowns the chosen champion.
+    for _ in range(count):
+        assert act('next').status_code == 200
+    o = tdata(client, tid)
+    assert o['status'] == 'complete' and o['champion'] == 'A2' and not o['ceremony']
+
+    # A replay plays the same awards and never touches the result.
+    assert client.post(path + '/awards', json={'action': 'replay'}).status_code == 200
+    assert show()['replay'] and len(show()['awards']) == count
+    assert client.post(path + '/awards', json={'action': 'replay'}).status_code == 409
+    assert tdata(client, tid)['status'] == 'complete'
+    assert act('next').status_code == 200
+    conn = beerio.get_db()
+    beerio._finish_ceremony(conn, tid, scheduled[-1][1])
+    conn.close()
+    o = tdata(client, tid)
+    assert not o['ceremony'] and o['champion'] == 'A2' and o['status'] == 'complete'
+    assert client.post(path + '/awards', json={'action': 'replay'}).status_code == 200
+    assert act('skip').status_code == 200
+    o = tdata(client, tid)
+    assert not o['ceremony'] and o['champion'] == 'A2' and o['status'] == 'complete'
+
+
 def test_award_totals_estimates_and_missing_splits(client):
     login(client)
     tid = make_tournament(client, groups=named_groups(3)).get_json()['id']
