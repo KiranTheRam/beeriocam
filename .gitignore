@@ -30,6 +30,7 @@ capture_host/config.json
 # App runtime data (generated, not source)
 beeriokart_pro/data/
 beeriokart_pro/static/img/tracks/
+beeriokart_pro/static/img/items/
 
 # OS junk
 .DS_Store

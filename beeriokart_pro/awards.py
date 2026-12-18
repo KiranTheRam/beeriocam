@@ -1,8 +1,21 @@
 """Tournament awards. Only the caller's confirmed races enter the show."""
 from collections import Counter, defaultdict
 import math
+import os
 
 import item_stats
+
+
+ITEMS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         'static', 'img', 'items')
+
+
+def item_image(slug):
+    """URL of the item's art when fetch_images.py got it, else ''
+    (the card falls back to its emoji)."""
+    if slug and os.path.exists(os.path.join(ITEMS_DIR, f'{slug}.png')):
+        return f'/static/img/items/{slug}.png'
+    return ''
 
 
 def tournament_awards(races, players):
@@ -68,25 +81,26 @@ def tournament_awards(races, players):
 
     awards = []
 
-    def award(key, icon, title, detail, estimate=True):
+    def award(key, icon, title, detail, estimate=True, item=None):
         high = max(scores[key].values(), default=0)
         if high > 0:
             winners = sorted((p for p, n in scores[key].items() if n == high), key=str.lower)
             awards.append(dict(icon=icon, title=title, players=winners, estimate=estimate,
+                               image=item_image(item),
                                detail=detail.format(n=high, s='' if high == 1 else 's')))
 
-    award('hits', '🎯', 'Public Enemy #1', '{n} item hit{s} taken')
-    award(('used', 'red shell'), '🔴', 'Red Shell Dealer', '{n} red shell{s} thrown')
-    award(('hit', 'red shell'), '🧲', 'Shell Magnet', '{n} red shell hit{s} taken')
-    award(('used', 'banana'), '🍌', 'Banana Bandit', '{n} banana{s} dropped')
-    award(('used', 'mushroom'), '🚀', 'Speed Junkie', '{n} mushroom{s} used')
-    award(('used', 'star'), '⭐', 'Golden Child', '{n} star{s} activated')
-    award(('hit', 'blue shell'), '🐢', 'Blue Shell Victim', '{n} blue shell hit{s} taken')
-    award(('rescued', 'lakitu'), '🪂', 'Frequent Flyer', '{n} Lakitu rescue{s}')
+    award('hits', '🎯', 'Public Enemy #1', '{n} item hit{s} taken', item='item_box')
+    award(('used', 'red shell'), '🔴', 'Red Shell Dealer', '{n} red shell{s} thrown', item='red_shell')
+    award(('hit', 'red shell'), '🧲', 'Shell Magnet', '{n} red shell hit{s} taken', item='triple_red_shell')
+    award(('used', 'banana'), '🍌', 'Banana Bandit', '{n} banana{s} dropped', item='banana')
+    award(('used', 'mushroom'), '🚀', 'Speed Junkie', '{n} mushroom{s} used', item='mushroom')
+    award(('used', 'star'), '⭐', 'Golden Child', '{n} star{s} activated', item='star')
+    award(('hit', 'blue shell'), '🐢', 'Blue Shell Victim', '{n} blue shell hit{s} taken', item='spiny_shell')
+    award(('rescued', 'lakitu'), '🪂', 'Frequent Flyer', '{n} Lakitu rescue{s}', item='lakitu')
     award('drinks', '🍺', 'Unfinished Business', '{n} unfinished beer{s}', False)
     award('slower', '📉', 'Downward Spiral', '{n}% slower on a repeat course', False)
-    award('gain', '📈', 'Comeback Kid', '{n} place{s} recovered by the finish')
-    award('lead', '🏁', 'Front Runner', '{n:g} second{s} in first')
+    award('gain', '📈', 'Comeback Kid', '{n} place{s} recovered by the finish', item='bullet_bill')
+    award('lead', '🏁', 'Front Runner', '{n:g} second{s} in first', item='coin')
     award('wins', '🏆', 'Most Wins', '{n} race win{s}', False)
     if not scores['wins']:
         award('races', '🏁', 'Road Warrior', '{n} race{s} finished', False)
