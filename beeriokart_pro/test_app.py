@@ -779,7 +779,8 @@ def test_old_tournaments_get_seated_on_upgrade(client):
 # ── Watcher follows a Switch ──────────────────────────────────
 def capture_post(c, sid, places):
     r = c.post('/api/capture/race', headers={'X-Capture-Token': 'testtoken'},
-               json={'session_id': sid, 'results': {'places': {
+               json={'session_id': sid, 'track_name': 'Mario Circuit',
+                     'track_slug': 'mario-circuit', 'results': {'places': {
                    f'{i + 1}th': p for i, p in enumerate(places)}}})
     assert r.status_code == 200
     return r.get_json()
@@ -1764,9 +1765,16 @@ def test_auto_confirm_says_why_it_held_a_race(client):
     pending = client.get(f'/sessions/{sid}/data').get_json()['pending']
     assert all(p['review_note'].startswith('Auto-confirm held')
                for p in pending)
-    # A clean capture still confirms with no reason.
+    # No track seen at all: held, never auto-confirmed as Unknown Track.
     r = client.post('/api/capture/race', headers=hdrs, json={
         'session_id': sid, 'results': {'places': dict(
+            zip(('1st', '2nd', '3rd', '4th'), players))}})
+    assert r.get_json()['status'] == 'proposed'
+    assert 'no track name' in r.get_json()['held_because']
+    # A clean capture still confirms with no reason.
+    r = client.post('/api/capture/race', headers=hdrs, json={
+        'session_id': sid, 'track_name': 'Mario Circuit',
+        'track_slug': 'mario-circuit', 'results': {'places': dict(
             zip(('1st', '2nd', '3rd', '4th'), players))}})
     assert r.get_json()['status'] == 'confirmed'
     assert r.get_json()['held_because'] == ''

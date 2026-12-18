@@ -57,6 +57,12 @@ LAPS_FALLBACK_SECONDS = 12.0
 # real races are minutes apart.
 PANEL_CLEAR_CHECKS = 8
 DUPLICATE_WINDOW_SECONDS = 30.0
+# The hold above can let go while the results are still up (the bars
+# re-sort into the standings, the panel blinks out for a beat) and a
+# standings order is not the race order, so the duplicate check misses
+# it. So after a post nothing fires again until the lap reader sees the
+# next race start, or this long has passed (a race takes longer).
+POST_LOCKOUT_SECONDS = 90.0
 
 # The Claude helper (optional) is asked to read a panel the colour
 # reader saw but could not agree on. At most once per this many
@@ -167,6 +173,9 @@ class CaptureFlow:
         self._fallback_deadline = None    # post-from-laps timer
         self._panel_hold = False          # posted; panel still on screen
         self._panel_clear_streak = 0
+        self._posted_at = None            # clock of the last post
+        self._race_since_post = True      # a race_start came after it
+        self._now = None                  # clock of the latest frame
 
     # ── following a Switch ────────────────────────────────────
     @property
@@ -220,9 +229,12 @@ class CaptureFlow:
         or when score bars appear; tracks lap times in the background.
         `t` defaults to wall clock (injectable for replay tests)."""
         now = time.monotonic() if t is None else t
+        self._now = now
         self._drain_posted()
         if self.lap_reader is not None:
             for kind, player, ts in self.lap_reader.update(frame, now):
+                if kind == "race_start":
+                    self._race_since_post = True
                 if kind == "race_start" and self.track_scanner is not None:
                     # The tooltip the players settled on belongs to the
                     # race that is starting right now. A start with no
@@ -284,6 +296,8 @@ class CaptureFlow:
                 # screen; nothing fires until it has visibly left.
                 self._maybe_release_hold(frame)
                 return
+            if self._post_locked(now):
+                return
             if not fired:
                 fired = self._glimpse(frame, now)
             if fired:
@@ -291,6 +305,13 @@ class CaptureFlow:
                     self._burst_start(frame)
                 else:
                     self.capture(frame)
+
+    def _post_locked(self, now):
+        """True while the race just posted may still be on screen: no
+        new race has started since and the lockout has not run out."""
+        if self._race_since_post or self._posted_at is None:
+            return False
+        return now - self._posted_at < POST_LOCKOUT_SECONDS
 
     def _maybe_release_hold(self, frame):
         """Release the post-panel hold once the panel has stayed off
@@ -675,6 +696,9 @@ class CaptureFlow:
         self._fallback_deadline = None
         self._panel_hold = True
         self._panel_clear_streak = 0
+        self._posted_at = (self._now if self._now is not None
+                           else time.monotonic())
+        self._race_since_post = False
         if self.lap_session is not None and needs_review:
             self.lap_session.clear()
         self.last_posted = {"places": results["places"], "race_id": None,
@@ -751,6 +775,7 @@ class CaptureFlow:
             return
         # Free the same order to post again, e.g. after a re-capture.
         self.last_posted = None
+        self._race_since_post = True
         if self.poster.cancel(last["capture_id"]):
             self._cancelled.add(last["capture_id"])
             last["state"] = "undone"

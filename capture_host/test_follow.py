@@ -10,7 +10,8 @@ import sys
 
 import numpy as np
 
-from capture_flow import CaptureFlow, PANEL_CLEAR_CHECKS, GLIMPSE_EVERY
+from capture_flow import (CaptureFlow, PANEL_CLEAR_CHECKS, GLIMPSE_EVERY,
+                          POST_LOCKOUT_SECONDS)
 from follow import SwitchFollower
 from mapping import session_maps
 from vision.base import PlayerResult, RaceReadResult
@@ -137,6 +138,13 @@ def clear_panel(flow):
         flow.on_frame(FRAME)
 
 
+def next_race(flow):
+    """The panel clears and a whole race goes by (no lap reader here,
+    so the post lockout runs out on time)."""
+    clear_panel(flow)
+    flow._posted_at -= POST_LOCKOUT_SECONDS
+
+
 # ── The follower ──────────────────────────────────────────────
 def test_follower_switches_heat_between_races():
     client = FakeClient()
@@ -236,9 +244,31 @@ def test_lingering_panel_does_not_post_to_the_next_heat():
     assert flow.session is GROUP_C
     assert len(client.posts) == 1                 # the old panel stays quiet
 
-    clear_panel(flow)
+    next_race(flow)
     show_panel(flow)
     assert client.posts[-1] == (3, {"1st": "Kim", "2nd": "Lou"})
+    assert len(client.posts) == 2
+
+
+def test_panel_that_blinks_out_does_not_post_twice():
+    """The results stay up but the panel reads as gone for a beat (the
+    bars re-sort into the standings): the hold lets go, and the reread
+    must not post a second race. The next race start frees it."""
+    client = FakeClient()
+    laps = FakeLapReader()
+    flow, _ = make_flow(GROUP_A, client, lap_reader=laps)
+
+    show_panel(flow)
+    assert len(client.posts) == 1
+    clear_panel(flow)                       # hold released
+    flow.reader.order = (2, 1)              # standings order now
+    show_panel(flow)
+    assert len(client.posts) == 1
+
+    laps.events = [("race_start", 0, 0.0)]
+    flow.on_frame(FRAME)
+    clear_panel(flow)
+    show_panel(flow)
     assert len(client.posts) == 2
 
 

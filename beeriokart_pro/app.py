@@ -3273,10 +3273,11 @@ def capture_race():
     auto_confirm = conn.execute(
         "SELECT 1 FROM settings WHERE key = 'auto_confirm' AND value = '1'"
     ).fetchone() is not None
-    # A race whose track name was seen but not recognised waits for
-    # review even under auto-confirm: picking the track once teaches
-    # the template, and every later race on it commits untouched.
-    unknown_track = bool(track_hint) and not track_slug
+    # A race with no recognised track waits for review even under
+    # auto-confirm. When the name was seen, picking the track once
+    # teaches the template and later races on it commit untouched;
+    # when it was never seen, the race must not land as Unknown Track.
+    unknown_track = not (track_slug or track_name)
     # The watcher marks derived results (finish order reconstructed
     # from lap timing rather than read off a panel) as needing review.
     needs_review = bool(data.get('needs_review'))
@@ -3290,9 +3291,11 @@ def capture_race():
         reasons = []
         if missing:
             reasons.append(f"{', '.join(missing)} not read off the results")
-        if unknown_track:
+        if unknown_track and track_hint:
             reasons.append('track not recognised (pick it once and later '
                            'races on it confirm themselves)')
+        elif unknown_track:
+            reasons.append('no track name was seen (pick the track)')
         if needs_review:
             reasons.append(review_note.rstrip('.') if review_note
                            else 'the watcher asked for a check')
