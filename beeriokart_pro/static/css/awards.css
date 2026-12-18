@@ -1,0 +1,79 @@
+/* Full-screen award presentation on the run sheet and spectator display. */
+body:has(.awards-stage[open]) { overflow: hidden; }
+.awards-stage {
+  --gold: #ffd044;
+  position: fixed; inset: 0; margin: 0; border: 0; outline: 0; padding: 4vmin 5vw;
+  width: 100%; height: 100%; max-width: none; max-height: none;
+  background: radial-gradient(ellipse at 50% 40%, #463477, #191c45 54%, #0b1026 88%);
+  color: white; overflow: hidden;
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
+  font: 900 clamp(12px, 2.2vmin, 32px)/1.3 var(--body-font);
+}
+.award-rays { position: absolute; inset: 0; overflow: hidden; z-index: -1; }
+.award-rays::before {
+  content: ''; position: absolute; left: 50%; top: 50%; translate: -50% -50%;
+  width: 145vmax; aspect-ratio: 1;
+  background: repeating-conic-gradient(#aeafff0c 0 9deg, transparent 9deg 18deg);
+  mask-image: radial-gradient(closest-side, black, transparent 84%);
+}
+.awards-stage :is(header, footer) {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 1em; flex-wrap: wrap; text-transform: uppercase; letter-spacing: .12em;
+}
+.awards-stage header { font-size: .88em; color: var(--gold); }
+.awards-stage header b { font: .9em var(--display-font); color: #fff; }
+.awards-stage article {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; min-width: 0; gap: 2.4vmin; overflow-wrap: anywhere;
+}
+.award-medal {
+  position: relative; display: grid; place-items: center;
+  width: 1.85em; height: 1.85em; margin-bottom: .18em; font-size: 11vmin;
+  background: radial-gradient(circle at 50% 35%, #615292, #221f46);
+  border: .09em solid var(--gold); border-radius: 50%;
+  box-shadow: 0 .07em #c47e25, inset 0 0 0 .05em #fff3, 0 0 .85em #ffb4224d;
+}
+.award-medal::before, .award-medal::after {
+  content: ''; position: absolute; right: 121%; width: 1.7em; height: .56em;
+  transform: skewX(19deg);
+  background: repeating-conic-gradient(#ffe48d 0 25%, transparent 0 50%) 0 0 / .28em .28em;
+  mask-image: linear-gradient(90deg, transparent, #000);
+}
+.award-medal::after { right: auto; left: 121%; transform: scaleX(-1) skewX(19deg); }
+.awards-stage article h2 {
+  font: 1000 italic min(7vmin, 8.3vw)/1.05 var(--body-font);
+  color: white; text-shadow: 0 .08em #161839; text-transform: uppercase;
+  letter-spacing: -.025em; max-width: 100%;
+}
+.awards-stage article strong {
+  color: var(--gold); font-size: clamp(4.4vmin, calc(130vw / var(--letters)), 15vmin);
+  line-height: 1; font-weight: 1000; letter-spacing: -.045em; max-width: 100%;
+  text-shadow: 0 .045em #ac551e, 0 .085em #141736;
+}
+.awards-stage article p { color: #e2e5ff; font-size: 1.55em; margin-top: 1.8vmin; }
+.awards-stage small {
+  font-size: .55em; text-transform: uppercase; vertical-align: middle;
+  letter-spacing: .09em; background: #363669; color: #cdc9ff;
+  border-radius: .4em; padding: .36em .65em; margin-right: .35em;
+}
+.awards-stage footer { color: #b6bfec; font-size: .79em; }
+.awards-stage button {
+  background: #ffffff0d; border: 1px solid #ffffff45; color: white;
+  padding: .55em 1em; border-radius: .6em; font: 900 1.15em var(--body-font); cursor: pointer;
+}
+.award-progress { flex-basis: 100%; display: flex; gap: .5vw; }
+.award-progress i {
+  flex: 1; height: .7vmin; border-radius: .4em; overflow: hidden; background: #ffffff30;
+}
+.award-progress .past, .award-progress .playing::after { background: var(--gold); }
+.award-progress .playing::after { content: ''; display: block; height: 100%; transform-origin: left; }
+@media (prefers-reduced-motion: no-preference) {
+  .award-rays::before { animation: award-spin 90s linear infinite; }
+  .award-progress .playing::after { animation: award-fill var(--remaining) linear both; }
+  .awards-stage article > * { animation: award-enter .44s cubic-bezier(.2,.9,.28,1.18) both; }
+  .awards-stage article strong { animation-delay: .42s; }
+  .awards-stage article p { animation-delay: .58s; }
+}
+@keyframes award-spin { to { transform: rotate(360deg); } }
+@keyframes award-fill { from { transform: scaleX(0); } }
+@keyframes award-enter { from { opacity: 0; transform: translateY(3vmin) scale(.87); } }

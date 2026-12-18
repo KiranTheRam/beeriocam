@@ -2047,3 +2047,100 @@ def test_stalled_item_job_shows_error_without_affecting_score(client, monkeypatc
     o = dash(client, tid)['tournament']
     assert o['items']['failures'] == {'Watcher timed out': 1}
     assert o['final']['standings'][0]['points'] == 15
+
+
+def test_preshow_survives_restart_skip_undo_and_duplicate_requests(client, monkeypatch):
+    login(client)
+    tid = make_tournament(client, groups=named_groups(3)).get_json()['id']
+    path = f'/tournaments/{tid}'
+    sid = tdata(client, tid)['final']['session_id']
+    add_race(client, sid, ['A1', 'A2', 'A3'])
+    add_race(client, sid, ['A2', 'A1', 'A3'])
+    pending = []
+    schedule = beerio._schedule_crown
+    monkeypatch.setattr(beerio, '_schedule_crown', lambda *args: pending.append(args))
+
+    def start():
+        response = client.post(path + '/complete', json={'preshow': True, 'champion': 'A2'})
+        assert response.get_json() == {'success': True}
+        o = dash(client, tid)['tournament']
+        assert o['status'] == 'final' and not o['champion']
+        assert 'champion' not in o['ceremony'] and 'awards' not in o
+        assert o['ceremony']['awards'][0]['players'] == ['A1', 'A2']
+        return o['ceremony']['started']
+
+    stamp = start()
+    assert client.get(path + '/state').get_json()['showing']
+    assert client.post(path + '/complete', json={'champion': 'A1'}).status_code == 200
+    assert len(pending) == 1
+    assert tdata(client, tid)['ceremony']['started'] == stamp
+    assert client.post(path + '/complete', json={'skip': stamp}).status_code == 200
+    assert tdata(client, tid)['champion'] == 'A2'
+    assert client.post(path + '/uncrown').status_code == 200
+    assert not dash(client, tid)['tournament'].get('awards')
+    start()
+    conn = beerio.get_db()
+    beerio._finish_ceremony(conn, *pending[0])
+    assert not tdata(client, tid)['champion']
+    # Simulate downtime ending after the last card.
+    show = json.loads(pending[-1][1])
+    show['ends'] = 0
+    conn.execute('UPDATE tournaments SET ceremony = ? WHERE id = ?', (json.dumps(show), tid))
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(beerio, '_schedule_crown', schedule)
+    beerio.init_db()
+    o = dash(client, tid)['tournament']
+    assert o['champion'] == 'A2' and o['status'] == 'complete' and not o['ceremony']
+    assert o['awards'][0]['title'] == 'Most Wins'
+
+
+def test_award_totals_estimates_and_missing_splits(client):
+    login(client)
+    tid = make_tournament(client, groups=named_groups(3)).get_json()['id']
+    sid = tdata(client, tid)['final']['session_id']
+    places = {'1st': 'A1', '2nd': 'A2', '3rd': 'A3'}
+    headers = {'X-Capture-Token': 'testtoken'}
+    race = client.post('/api/capture/race', headers=headers, json={
+        'session_id': sid, 'capture_id': 'awards', 'track_name': 'Summit',
+        'results': {'places': places, 'item_review': 'queued'},
+        'lap_times': {'A1': [40, 40], 'A2': [50, 50]}}).get_json()
+    rid = race['race_id']
+    confirm(client, sid, rid, 'Summit')
+    client.patch(f'/sessions/{sid}/races/{rid}', json={'drink_deductions': {'A3': 7}})
+    _captured(client, sid, places, 'Summit', {'A1': [44, 44], 'A2': [100]})
+    _captured(client, sid, places, 'Other', {'A2': [120, 120]})
+    url = f'/api/capture/race/{rid}/items'
+
+    def send(status, **fields):
+        return client.post(url, headers=headers,
+                           json=dict(status=status, capture_id='awards', **fields))
+
+    assert send('running').status_code == 200
+    events = [dict(second=i, item=item, seat=seat, action=action)
+              for i, (item, seat, action) in enumerate([
+                  ('red shell', 1, 'used'), ('red shell', 2, 'hit'),
+                  ('blue shell', 2, 'hit'), ('red shell', 3, 'hit'),
+                  ('lakitu', 2, 'rescued'), ('banana', 1, 'used'),
+                  ('mushroom', 3, 'used'), ('star', 1, 'used')])]
+    positions = [{'second': t, 'ranks': ranks} for t, ranks in [
+        (0, [4, 1, 11]), (2, [2, 1, 5]), (4, [1, 0, 5]), (16, [1, 2, 3])]]
+    for ranks in ([1], [1, 2, 25], [1, False, 0], [1, 1, 3]):
+        assert send('complete', events=events, positions=[
+            {'second': 0, 'ranks': ranks}]).status_code == 400
+    assert send('complete', events=events, positions=positions).status_code == 200
+    assert client.post(f'/tournaments/{tid}/complete', json={}).status_code == 200
+    o = dash(client, tid)['tournament']
+    cards = {card['title']: card for card in o['awards']}
+    assert len(cards) == 13
+    assert cards['Public Enemy #1']['detail'] == '2 item hits taken'
+    assert cards['Shell Magnet']['players'] == ['A2', 'A3']
+    assert cards['Red Shell Dealer']['players'] == ['A1']
+    assert cards['Frequent Flyer']['players'] == ['A2']
+    assert cards['Front Runner']['players'] == ['A2']
+    assert cards['Front Runner']['detail'] == '2 seconds in first'
+    assert cards['Comeback Kid']['detail'] == '8 places recovered by the finish'
+    assert cards['Comeback Kid']['estimate']
+    assert cards['Downward Spiral']['detail'] == '10.0% slower on a repeat course'
+    assert not cards['Unfinished Business']['estimate']
+    assert cards['Unfinished Business']['players'] == ['A3']

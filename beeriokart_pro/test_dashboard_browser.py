@@ -19,7 +19,8 @@ def browser_page(client):
     with playwright.sync_playwright() as pw:
         channel = None if Path(pw.chromium.executable_path).exists() else 'chrome'
         browser = pw.chromium.launch(channel=channel)
-        page = browser.new_page(extra_http_headers={'Cf-Access-Jwt-Assertion': token})
+        context = browser.new_context(extra_http_headers={'Cf-Access-Jwt-Assertion': token})
+        page = context.new_page()
         page.on('pageerror', lambda exc: errors.append(str(exc)))
         server = make_server('127.0.0.1', 0, beerio.app, threaded=True)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -450,7 +451,47 @@ def test_dashboard_item_review_and_crowned_leaders(client, browser_page):
     page.evaluate('poll()')
     assert page.locator('#itemLeaders strong').all_text_contents() == ['A2', 'A2', 'A4']
     assert '1 failed' in badge.inner_text()
+    assert 'Public Enemy #1' in page.locator('#awardWidget').inner_text()
+    assert page.locator('.awards-stage').count() == 0
     assert page.evaluate('document.documentElement.scrollHeight <= innerHeight')
     page.set_viewport_size({'width': 375, 'height': 812})
     page.wait_for_selector('#dashFast')
+    page.wait_for_selector('#awardWidget h3:has-text("Shell Magnet")')
+    assert page.locator('#awardWidget strong').all_text_contents() == ['A4', 'A2', 'A4', 'A1']
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+
+def test_awards_on_host_and_dashboard_before_champion(client, browser_page, monkeypatch):
+    host, base = browser_page
+    tid = make_tournament(client, name='Friday Night Cup', races=2,
+                          groups=[['Alex', 'Maya', 'Dylan', 'Ishaan']]).get_json()['id']
+    sid = tdata(client, tid)['final']['session_id']
+    add_race(client, sid, ['Alex', 'Maya', 'Dylan', 'Ishaan'])
+    rid = client.get(f'/sessions/{sid}/data').get_json()['races'][0]['id']
+    client.patch(f'/sessions/{sid}/races/{rid}', json={'drink_deductions': {'Dylan': 4}})
+    monkeypatch.setattr(beerio, 'AWARD_INTRO_MS', 650)
+    monkeypatch.setattr(beerio, 'AWARD_CARD_MS', 2500)
+    url = f'{base}/tournaments/{tid}'
+    screen = host.context.new_page()
+    screen.set_viewport_size({'width': 1280, 'height': 720})
+    screen.goto(url + '/dashboard')
+    screen.wait_for_selector('.finish')
+    host.goto(url)
+    host.on('dialog', lambda prompt: prompt.accept())
+    host.locator('#finalPanel button:has-text("CROWN CHAMPION")').click()
+    host.wait_for_selector('.awards-stage')
+    screen.wait_for_selector('.awards-stage strong:has-text("Dylan")', timeout=3500)
+    assert 'Unfinished Business' in host.locator('.awards-stage h2').text_content()
+    assert screen.locator('.podium, #awardWidget, .awards-stage button').count() == 0
+    host.set_viewport_size({'width': 375, 'height': 812})
+    assert host.locator('.awards-stage button').is_visible()
+    assert host.evaluate("document.querySelector('.awards-stage').scrollWidth <= innerWidth")
+    screen.reload()
+    screen.wait_for_selector('.awards-stage strong:has-text("Dylan")')
+    screen.wait_for_selector('.awards-stage h2:has-text("Most Wins")', timeout=4500)
+    assert screen.locator('.podium').count() == 0
+    screen.wait_for_selector('.podium h2:has-text("Alex")', timeout=6000)
+    host.wait_for_selector('#recordTakeover .rt-kicker:has-text("YOUR CHAMPION")', timeout=5000)
+    assert screen.locator('#awardWidget strong').inner_text() == 'Dylan'
+    assert screen.locator('.awards-stage').count() == 0
+    screen.close()

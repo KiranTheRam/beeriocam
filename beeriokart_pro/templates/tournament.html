@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}🏆 {{ tournament.name }} – Beerio Kart Pro{% endblock %}
 
+{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/awards.css') }}">{% endblock %}
 {% block content %}
 
 <!-- Tournament marquee -->
@@ -153,5 +154,6 @@
 <script>
   window.TOURNAMENT_SEED = {{ tournament | tojson }};
 </script>
+<script src="{{ url_for('static', filename='js/awards.js') }}"></script>
 <script src="{{ url_for('static', filename='js/tournament.js') }}"></script>
 {% endblock %}
